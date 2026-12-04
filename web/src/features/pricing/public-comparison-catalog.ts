@@ -18,7 +18,9 @@ export type OfficialPriceDimension = OfficialPrice | 'not_applicable'
 export type PublicComparisonModel = {
   publicModelId: string
   canonicalModelId: string
-  mappingEvidenceType: 'OWNER_PROVIDED_PRODUCTION_CONFIGURATION_ATTESTATION'
+  mappingEvidenceType:
+    | 'OWNER_PROVIDED_PRODUCTION_CONFIGURATION_ATTESTATION'
+    | 'PRODUCTION_CHANNEL_AND_UPSTREAM_PROBE'
   mappingObservedAt: string
   salesGroupId: string
   officialPriceSourceUrl: string
@@ -59,6 +61,78 @@ export const PUBLIC_COMPARISON_CATALOG: PublicComparisonGroup[] = [
     description:
       'GPTPro 低倍率自营号池，适合日常 Codex / API 编程请求；缓存写入按模型价格表展示',
     models: [
+      {
+        publicModelId: 'gpt-6.2-astra',
+        canonicalModelId: 'gpt-6.2-astra',
+        mappingEvidenceType: 'PRODUCTION_CHANNEL_AND_UPSTREAM_PROBE',
+        mappingObservedAt: '2026-12-03',
+        salesGroupId: 'default',
+        officialPriceSourceUrl: modelSourceUrl('gpt-6.2-astra'),
+        sourceObservedAt: '2026-12-03',
+        serviceTier: 'standard',
+        contextTier: 'short',
+        comparisonRatio: '0.06',
+        officialPrices: {
+          input: PRICE('8.00'),
+          output: PRICE('40.00'),
+          cacheCreate: PRICE('10.00'),
+          cacheRead: PRICE('0.40'),
+        },
+      },
+      {
+        publicModelId: 'gpt-6.2-sol',
+        canonicalModelId: 'gpt-6.2-sol',
+        mappingEvidenceType: 'PRODUCTION_CHANNEL_AND_UPSTREAM_PROBE',
+        mappingObservedAt: '2026-12-03',
+        salesGroupId: 'default',
+        officialPriceSourceUrl: modelSourceUrl('gpt-6.2-sol'),
+        sourceObservedAt: '2026-12-03',
+        serviceTier: 'standard',
+        contextTier: 'short',
+        comparisonRatio: '0.06',
+        officialPrices: {
+          input: PRICE('2.00'),
+          output: PRICE('10.00'),
+          cacheCreate: PRICE('2.50'),
+          cacheRead: PRICE('0.10'),
+        },
+      },
+      {
+        publicModelId: 'gpt-6.1-terra',
+        canonicalModelId: 'gpt-6.1-terra',
+        mappingEvidenceType: 'PRODUCTION_CHANNEL_AND_UPSTREAM_PROBE',
+        mappingObservedAt: '2026-12-03',
+        salesGroupId: 'default',
+        officialPriceSourceUrl: modelSourceUrl('gpt-6.1-terra'),
+        sourceObservedAt: '2026-12-03',
+        serviceTier: 'standard',
+        contextTier: 'short',
+        comparisonRatio: '0.06',
+        officialPrices: {
+          input: PRICE('1.00'),
+          output: PRICE('5.00'),
+          cacheCreate: PRICE('1.25'),
+          cacheRead: PRICE('0.05'),
+        },
+      },
+      {
+        publicModelId: 'gpt-6-luna',
+        canonicalModelId: 'gpt-6-luna',
+        mappingEvidenceType: 'PRODUCTION_CHANNEL_AND_UPSTREAM_PROBE',
+        mappingObservedAt: '2026-12-03',
+        salesGroupId: 'default',
+        officialPriceSourceUrl: modelSourceUrl('gpt-6-luna'),
+        sourceObservedAt: '2026-12-03',
+        serviceTier: 'standard',
+        contextTier: 'short',
+        comparisonRatio: '0.06',
+        officialPrices: {
+          input: PRICE('0.10'),
+          output: PRICE('0.50'),
+          cacheCreate: PRICE('0.125'),
+          cacheRead: PRICE('0.01'),
+        },
+      },
       {
         publicModelId: 'gpt-5.6-sol',
         canonicalModelId: 'gpt-5.6-sol',

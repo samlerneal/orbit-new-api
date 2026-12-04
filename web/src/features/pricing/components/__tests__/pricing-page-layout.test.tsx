@@ -22,6 +22,10 @@ let PricingCatalogLayout: typeof import('../../index').PricingCatalogLayout
 
 function validComparisonModels(): PricingModel[] {
   const ratios = [
+    [0.24, 5, 0.05, 1.25],
+    [0.06, 5, 0.05, 1.25],
+    [0.03, 5, 0.05, 1.25],
+    [0.003, 5, 0.1, 1.25],
     [0.15, 6, 0.1, 1.25],
     [0.15, 6, 0.1, null],
     [0.06, 6, 0.1, 1.25],
@@ -81,10 +85,10 @@ function assertSixColumnTable(width: number) {
     ]
   )
   const rows = tables[0].querySelectorAll('tbody tr')
-  assert.equal(rows.length, 5)
+  assert.equal(rows.length, 9)
   assert.equal(
     new Set([...rows].map((row) => row.getAttribute('data-model-name'))).size,
-    5
+    9
   )
 }
 

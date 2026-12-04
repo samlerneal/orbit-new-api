@@ -35,20 +35,53 @@ const validModels = [
   model('gpt-5.6-terra', 0.06, 6, 0.1, 1.25),
   model('gpt-5.6-luna', 0.006, 6, 0.1, 1.25),
   model('gpt-5.4-mini', 0.0225, 6, 0.1, null),
+  model('gpt-6.2-astra', 0.24, 5, 0.05, 1.25),
+  model('gpt-6.2-sol', 0.06, 5, 0.05, 1.25),
+  model('gpt-6.1-terra', 0.03, 5, 0.05, 1.25),
+  model('gpt-6-luna', 0.003, 5, 0.1, 1.25),
 ]
 
 describe('public comparison', () => {
-  test('shows all five verified models at 6% and 94% savings', () => {
+  test('shows current and legacy catalog models at 6% and 94% savings', () => {
     const results = getPublicComparisonResults(
       validModels,
       PUBLIC_COMPARISON_CATALOG
     )
-    assert.equal(results.length, 5)
+    assert.equal(results.length, 9)
     assert.equal(
       canShowGroupComparison(results, PUBLIC_COMPARISON_CATALOG[0]),
       true
     )
     assert.ok(results.every((result) => result.savingsPercent === 94))
+  })
+
+  test('lists the four refreshed models first with their own current prices', () => {
+    const results = getPublicComparisonResults(
+      validModels,
+      PUBLIC_COMPARISON_CATALOG
+    )
+    assert.deepEqual(
+      results.slice(0, 4).map((result) => result.model.model_name),
+      ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']
+    )
+    assert.deepEqual(
+      results
+        .slice(0, 4)
+        .map((result) =>
+          Object.fromEntries(
+            Object.entries(result.salePrices).map(([dimension, amount]) => [
+              dimension,
+              amount === null ? null : Number(amount.toFixed(8)),
+            ])
+          )
+        ),
+      [
+        { input: 0.48, output: 2.4, cacheCreate: 0.6, cacheRead: 0.024 },
+        { input: 0.12, output: 0.6, cacheCreate: 0.15, cacheRead: 0.006 },
+        { input: 0.06, output: 0.3, cacheCreate: 0.075, cacheRead: 0.003 },
+        { input: 0.006, output: 0.03, cacheCreate: 0.0075, cacheRead: 0.0006 },
+      ]
+    )
   })
 
   test('converts site and official prices with the same exchange rate', () => {

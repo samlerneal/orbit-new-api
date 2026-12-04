@@ -58,6 +58,10 @@ function comparisonResult(index: number): PublicComparisonResult {
 
 function validComparisonModels(): PricingModel[] {
   const ratios = [
+    [0.24, 5, 0.05, 1.25],
+    [0.06, 5, 0.05, 1.25],
+    [0.03, 5, 0.05, 1.25],
+    [0.003, 5, 0.1, 1.25],
     [0.15, 6, 0.1, 1.25],
     [0.15, 6, 0.1, null],
     [0.06, 6, 0.1, 1.25],
@@ -173,14 +177,14 @@ describe('public pricing table model cells', () => {
         'Savings',
       ]
     )
-    assert.equal(table.querySelectorAll('tbody tr').length, 5)
+    assert.equal(table.querySelectorAll('tbody tr').length, 9)
     assert.equal(
       new Set(
         [...table.querySelectorAll('tbody tr')].map((row) =>
           row.getAttribute('data-model-name')
         )
       ).size,
-      5
+      9
     )
 
     const solRow = table.querySelector('[data-model-name="gpt-5.6-sol"]')
@@ -263,14 +267,14 @@ describe('public pricing table model cells', () => {
     assert.doesNotMatch(badge.textContent ?? '', /94%/)
   })
 
-  test('fails a partially invalid five-model group closed without dropping rows', async () => {
+  test('fails a partially invalid model group closed without dropping rows', async () => {
     const models = validComparisonModels()
     models[2] = { ...models[2], cache_ratio: null }
     await renderTable(models)
 
     const table = container.querySelector('table')
     assert.ok(table)
-    assert.equal(table.querySelectorAll('tbody tr').length, 5)
+    assert.equal(table.querySelectorAll('tbody tr').length, 9)
     assert.doesNotMatch(container.textContent ?? '', /6% of official price/)
     assert.doesNotMatch(container.textContent ?? '', /Save 94%/)
     assert.doesNotMatch(container.textContent ?? '', /NaN/)
@@ -323,7 +327,7 @@ describe('public pricing table model cells', () => {
 
     await click(button)
 
-    assert.deepEqual(copiedValues, ['gpt-5.6-sol'])
+    assert.deepEqual(copiedValues, ['gpt-6.2-astra'])
     assert.equal(parentClicks, 0)
   })
 
