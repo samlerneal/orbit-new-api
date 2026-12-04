@@ -33,8 +33,6 @@ function model(
 }
 
 const validModels = [
-  model('gpt-5.6-sol', 0.15, 6, 0.1, 1.25),
-  model('gpt-5.6-terra', 0.06, 6, 0.1, 1.25),
   model('gpt-6.2-astra', 0.24, 5, 0.05, 1.25),
   model('gpt-6.2-sol', 0.06, 5, 0.05, 1.25),
   model('gpt-6.1-sol', 0.06, 5, 0.05, 1.25),
@@ -45,12 +43,12 @@ const validModels = [
 ]
 
 describe('public comparison', () => {
-  test('shows all nine approved models at 6% and 94% savings', () => {
+  test('shows all seven approved models at 6% and 94% savings', () => {
     const results = getPublicComparisonResults(
       validModels,
       PUBLIC_COMPARISON_CATALOG
     )
-    assert.equal(results.length, 9)
+    assert.equal(results.length, 7)
     assert.equal(
       canShowGroupComparison(results, PUBLIC_COMPARISON_CATALOG[0]),
       true
@@ -73,8 +71,6 @@ describe('public comparison', () => {
         'gpt-6-astra',
         'gpt-6-sol',
         'gpt-6-luna',
-        'gpt-5.6-sol',
-        'gpt-5.6-terra',
       ]
     )
     assert.deepEqual(
@@ -94,8 +90,6 @@ describe('public comparison', () => {
         { input: 0.6, output: 3, cacheCreate: 0.75, cacheRead: 0.06 },
         { input: 0.12, output: 0.6, cacheCreate: 0.15, cacheRead: 0.012 },
         { input: 0.006, output: 0.03, cacheCreate: 0.0075, cacheRead: 0.0006 },
-        { input: 0.3, output: 1.8, cacheCreate: 0.375, cacheRead: 0.03 },
-        { input: 0.12, output: 0.72, cacheCreate: 0.15, cacheRead: 0.012 },
       ]
     )
   })
@@ -105,6 +99,8 @@ describe('public comparison', () => {
       'gpt-5.4-mini',
       'gpt-5.5',
       'gpt-5.5-pro',
+      'gpt-5.6-sol',
+      'gpt-5.6-terra',
       'gpt-5.6-luna',
       'gpt-6-chat-thinking',
       'codex-auto-review',
@@ -116,7 +112,7 @@ describe('public comparison', () => {
       ],
       PUBLIC_COMPARISON_CATALOG
     )
-    assert.equal(results.length, 9)
+    assert.equal(results.length, 7)
     assert.ok(
       results.every((result) => !excluded.includes(result.model.model_name))
     )
@@ -126,7 +122,7 @@ describe('public comparison', () => {
     const result = getPublicComparisonResults(
       validModels,
       PUBLIC_COMPARISON_CATALOG
-    ).find(({ model }) => model.model_name === 'gpt-5.6-sol')
+    ).find(({ model }) => model.model_name === 'gpt-6.2-sol')
 
     assert.ok(result)
     const dimensions = ['input', 'output', 'cacheCreate', 'cacheRead'] as const
@@ -134,7 +130,7 @@ describe('public comparison', () => {
       dimensions.map((dimension) =>
         Number(convertUsdToCny(result.salePrices[dimension], 7.2)?.toFixed(6))
       ),
-      [2.16, 12.96, 2.7, 0.216]
+      [0.864, 4.32, 1.08, 0.0432]
     )
     assert.deepEqual(
       dimensions.map((dimension) =>
@@ -142,7 +138,7 @@ describe('public comparison', () => {
           convertUsdToCny(result.officialPrices[dimension], 7.2)?.toFixed(6)
         )
       ),
-      [36, 216, 45, 3.6]
+      [14.4, 72, 18, 0.72]
     )
   })
 
@@ -161,7 +157,7 @@ describe('public comparison', () => {
   test('suppresses a group when a required cache ratio is missing or invalid', () => {
     const results = getPublicComparisonResults(
       validModels.map((item) =>
-        item.model_name === 'gpt-5.6-terra'
+        item.model_name === 'gpt-6.1-terra'
           ? { ...item, cache_ratio: null }
           : item
       ),

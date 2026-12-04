@@ -47,8 +47,6 @@ export type PublicComparisonGroup = {
 
 const modelSourceUrl = (modelId: string) =>
   `https://developers.openai.com/api/docs/models/${modelId}`
-const SOURCE_OBSERVED_AT = '2026-08-10'
-const MAPPING_OBSERVED_AT = '2026-08-10'
 const PRICE = (amount: string): OfficialPrice => ({
   amount,
   currency: 'USD',
@@ -186,44 +184,6 @@ export const PUBLIC_COMPARISON_CATALOG: PublicComparisonGroup[] = [
           output: PRICE('0.50'),
           cacheCreate: PRICE('0.125'),
           cacheRead: PRICE('0.01'),
-        },
-      },
-      {
-        publicModelId: 'gpt-5.6-sol',
-        canonicalModelId: 'gpt-5.6-sol',
-        mappingEvidenceType:
-          'OWNER_PROVIDED_PRODUCTION_CONFIGURATION_ATTESTATION',
-        mappingObservedAt: MAPPING_OBSERVED_AT,
-        salesGroupId: 'default',
-        officialPriceSourceUrl: modelSourceUrl('gpt-5.6-sol'),
-        sourceObservedAt: SOURCE_OBSERVED_AT,
-        serviceTier: 'standard',
-        contextTier: 'short',
-        comparisonRatio: '0.06',
-        officialPrices: {
-          input: PRICE('5.00'),
-          output: PRICE('30.00'),
-          cacheCreate: PRICE('6.25'),
-          cacheRead: PRICE('0.50'),
-        },
-      },
-      {
-        publicModelId: 'gpt-5.6-terra',
-        canonicalModelId: 'gpt-5.6-terra',
-        mappingEvidenceType:
-          'OWNER_PROVIDED_PRODUCTION_CONFIGURATION_ATTESTATION',
-        mappingObservedAt: MAPPING_OBSERVED_AT,
-        salesGroupId: 'default',
-        officialPriceSourceUrl: modelSourceUrl('gpt-5.6-terra'),
-        sourceObservedAt: SOURCE_OBSERVED_AT,
-        serviceTier: 'standard',
-        contextTier: 'short',
-        comparisonRatio: '0.06',
-        officialPrices: {
-          input: PRICE('2.00'),
-          output: PRICE('12.00'),
-          cacheCreate: PRICE('2.50'),
-          cacheRead: PRICE('0.20'),
         },
       },
     ],

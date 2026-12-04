@@ -65,8 +65,6 @@ function validComparisonModels(): PricingModel[] {
     [0.3, 5, 0.1, 1.25],
     [0.06, 5, 0.1, 1.25],
     [0.003, 5, 0.1, 1.25],
-    [0.15, 6, 0.1, 1.25],
-    [0.06, 6, 0.1, 1.25],
   ] as const
 
   return PUBLIC_COMPARISON_CATALOG[0].models.map((catalogModel, index) => ({
@@ -177,17 +175,17 @@ describe('public pricing table model cells', () => {
         'Savings',
       ]
     )
-    assert.equal(table.querySelectorAll('tbody tr').length, 9)
+    assert.equal(table.querySelectorAll('tbody tr').length, 7)
     assert.equal(
       new Set(
         [...table.querySelectorAll('tbody tr')].map((row) =>
           row.getAttribute('data-model-name')
         )
       ).size,
-      9
+      7
     )
 
-    const solRow = table.querySelector('[data-model-name="gpt-5.6-sol"]')
+    const solRow = table.querySelector('[data-model-name="gpt-6.2-sol"]')
     assert.ok(solRow)
     const sitePrices = [...solRow.querySelectorAll('[data-site-price]')].map(
       (cell) => cell.textContent?.trim()
@@ -196,16 +194,16 @@ describe('public pricing table model cells', () => {
       ...solRow.querySelectorAll('[data-official-price]'),
     ].map((cell) => cell.textContent?.trim())
     assert.deepEqual(sitePrices, [
-      'Site price¥2.16',
-      'Site price¥12.96',
-      'Site price¥2.70',
-      'Site price¥0.216',
+      'Site price¥0.864',
+      'Site price¥4.32',
+      'Site price¥1.08',
+      'Site price¥0.0432',
     ])
     assert.deepEqual(officialPrices, [
-      'Official price¥36.00',
-      'Official price¥216.00',
-      'Official price¥45.00',
-      'Official price¥3.60',
+      'Official price¥14.40',
+      'Official price¥72.00',
+      'Official price¥18.00',
+      'Official price¥0.72',
     ])
     assert.match(solRow.textContent ?? '', /Save 94%/)
     const sitePriceValues = solRow.querySelectorAll('[data-site-price-value]')
@@ -234,14 +232,14 @@ describe('public pricing table model cells', () => {
     assert.doesNotMatch(table.textContent ?? '', /NaN/)
 
     await click(solRow)
-    assert.deepEqual(detailClicks, ['gpt-5.6-sol'])
+    assert.deepEqual(detailClicks, ['gpt-6.2-sol'])
 
     await act(async () => {
       solRow.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
       )
     })
-    assert.deepEqual(detailClicks, ['gpt-5.6-sol', 'gpt-5.6-sol'])
+    assert.deepEqual(detailClicks, ['gpt-6.2-sol', 'gpt-6.2-sol'])
   })
 
   test('keeps an incomplete filtered group in the table and hides comparison promotion', async () => {
@@ -274,7 +272,7 @@ describe('public pricing table model cells', () => {
 
     const table = container.querySelector('table')
     assert.ok(table)
-    assert.equal(table.querySelectorAll('tbody tr').length, 9)
+    assert.equal(table.querySelectorAll('tbody tr').length, 7)
     assert.doesNotMatch(container.textContent ?? '', /6% of official price/)
     assert.doesNotMatch(container.textContent ?? '', /Save 94%/)
     assert.doesNotMatch(container.textContent ?? '', /NaN/)

@@ -29,8 +29,6 @@ function validComparisonModels(): PricingModel[] {
     [0.3, 5, 0.1, 1.25],
     [0.06, 5, 0.1, 1.25],
     [0.003, 5, 0.1, 1.25],
-    [0.15, 6, 0.1, 1.25],
-    [0.06, 6, 0.1, 1.25],
   ] as const
 
   return PUBLIC_COMPARISON_CATALOG[0].models.map((catalogModel, index) => ({
@@ -85,7 +83,7 @@ function assertSixColumnTable(width: number) {
     ]
   )
   const rows = tables[0].querySelectorAll('tbody tr')
-  assert.equal(rows.length, 9)
+  assert.equal(rows.length, 7)
   assert.deepEqual(
     [...rows].map((row) => row.getAttribute('data-model-name')),
     [
@@ -96,13 +94,11 @@ function assertSixColumnTable(width: number) {
       'gpt-6-astra',
       'gpt-6-sol',
       'gpt-6-luna',
-      'gpt-5.6-sol',
-      'gpt-5.6-terra',
     ]
   )
   assert.equal(
     new Set([...rows].map((row) => row.getAttribute('data-model-name'))).size,
-    9
+    7
   )
 }
 
@@ -209,17 +205,17 @@ describe('public pricing page layout', () => {
   test('uses one exchange rate for every site and official CNY price', async () => {
     await renderLayout({ usdExchangeRate: 7.2 })
 
-    const solRow = container.querySelector('[data-model-name="gpt-5.6-sol"]')
+    const solRow = container.querySelector('[data-model-name="gpt-6.2-sol"]')
     assert.ok(solRow)
     assert.deepEqual(
       [...solRow.querySelectorAll('[data-site-price]')].map((price) =>
         price.textContent?.trim()
       ),
       [
-        'Site price¥2.16',
-        'Site price¥12.96',
-        'Site price¥2.70',
-        'Site price¥0.216',
+        'Site price¥0.864',
+        'Site price¥4.32',
+        'Site price¥1.08',
+        'Site price¥0.0432',
       ]
     )
     assert.deepEqual(
@@ -227,13 +223,39 @@ describe('public pricing page layout', () => {
         price.textContent?.trim()
       ),
       [
-        'Official price¥36.00',
-        'Official price¥216.00',
-        'Official price¥45.00',
-        'Official price¥3.60',
+        'Official price¥14.40',
+        'Official price¥72.00',
+        'Official price¥18.00',
+        'Official price¥0.72',
       ]
     )
     assert.doesNotMatch(container.textContent ?? '', /NaN|\$|free/i)
+  })
+
+  test('hides retired 5.6 models from stale API data without blanking the remaining catalog', async () => {
+    await renderLayout({
+      models: [
+        ...validComparisonModels(),
+        ...['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'].map(
+          (model_name, index) => ({
+            id: 100 + index,
+            model_name,
+            vendor_id: 4,
+            vendor_name: 'OpenAI',
+            quota_type: 0,
+            model_ratio: 0.15,
+            completion_ratio: 6,
+            cache_ratio: 0.1,
+            create_cache_ratio: 1.25,
+            enable_groups: ['default'],
+          })
+        ),
+      ],
+    })
+
+    assertSixColumnTable(1024)
+    assert.doesNotMatch(container.textContent ?? '', /gpt-5\.6|No models found/)
+    assert.match(container.textContent ?? '', /6% of official price/)
   })
 
   test('removes search, controls, counts, sources, dates, hints, and cards', async () => {
