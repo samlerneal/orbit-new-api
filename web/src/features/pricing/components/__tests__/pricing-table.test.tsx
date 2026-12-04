@@ -60,13 +60,13 @@ function validComparisonModels(): PricingModel[] {
   const ratios = [
     [0.24, 5, 0.05, 1.25],
     [0.06, 5, 0.05, 1.25],
+    [0.06, 5, 0.05, 1.25],
     [0.03, 5, 0.05, 1.25],
+    [0.3, 5, 0.1, 1.25],
+    [0.06, 5, 0.1, 1.25],
     [0.003, 5, 0.1, 1.25],
     [0.15, 6, 0.1, 1.25],
-    [0.15, 6, 0.1, null],
     [0.06, 6, 0.1, 1.25],
-    [0.006, 6, 0.1, 1.25],
-    [0.0225, 6, 0.1, null],
   ] as const
 
   return PUBLIC_COMPARISON_CATALOG[0].models.map((catalogModel, index) => ({
@@ -278,15 +278,15 @@ describe('public pricing table model cells', () => {
     assert.doesNotMatch(container.textContent ?? '', /6% of official price/)
     assert.doesNotMatch(container.textContent ?? '', /Save 94%/)
     assert.doesNotMatch(container.textContent ?? '', /NaN/)
-    const gpt55 = table.querySelector('[data-model-name="gpt-5.5"]')
-    assert.ok(gpt55)
-    assert.match(
-      gpt55.querySelectorAll('td')[3]?.textContent ?? '',
-      /Not applicable/
+    const invalidRow = table.querySelector('[data-model-name="gpt-6.1-sol"]')
+    assert.ok(invalidRow)
+    assert.equal(
+      invalidRow.querySelectorAll('[data-official-price-value]').length,
+      0
     )
     assert.equal(
-      gpt55.querySelectorAll('[data-official-price-value]').length,
-      3
+      invalidRow.querySelectorAll('[aria-label="Not applicable"]').length,
+      4
     )
   })
 

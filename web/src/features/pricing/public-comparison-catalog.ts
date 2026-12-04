@@ -21,6 +21,7 @@ export type PublicComparisonModel = {
   mappingEvidenceType:
     | 'OWNER_PROVIDED_PRODUCTION_CONFIGURATION_ATTESTATION'
     | 'PRODUCTION_CHANNEL_AND_UPSTREAM_PROBE'
+    | 'PRODUCTION_CHANNEL_AND_UPSTREAM_MODEL_CATALOG'
   mappingObservedAt: string
   salesGroupId: string
   officialPriceSourceUrl: string
@@ -98,6 +99,24 @@ export const PUBLIC_COMPARISON_CATALOG: PublicComparisonGroup[] = [
         },
       },
       {
+        publicModelId: 'gpt-6.1-sol',
+        canonicalModelId: 'gpt-6.1-sol',
+        mappingEvidenceType: 'PRODUCTION_CHANNEL_AND_UPSTREAM_MODEL_CATALOG',
+        mappingObservedAt: '2026-12-04',
+        salesGroupId: 'default',
+        officialPriceSourceUrl: modelSourceUrl('gpt-6.1-sol'),
+        sourceObservedAt: '2026-12-04',
+        serviceTier: 'standard',
+        contextTier: 'short',
+        comparisonRatio: '0.06',
+        officialPrices: {
+          input: PRICE('2.00'),
+          output: PRICE('10.00'),
+          cacheCreate: PRICE('2.50'),
+          cacheRead: PRICE('0.10'),
+        },
+      },
+      {
         publicModelId: 'gpt-6.1-terra',
         canonicalModelId: 'gpt-6.1-terra',
         mappingEvidenceType: 'PRODUCTION_CHANNEL_AND_UPSTREAM_PROBE',
@@ -113,6 +132,42 @@ export const PUBLIC_COMPARISON_CATALOG: PublicComparisonGroup[] = [
           output: PRICE('5.00'),
           cacheCreate: PRICE('1.25'),
           cacheRead: PRICE('0.05'),
+        },
+      },
+      {
+        publicModelId: 'gpt-6-astra',
+        canonicalModelId: 'gpt-6-astra',
+        mappingEvidenceType: 'PRODUCTION_CHANNEL_AND_UPSTREAM_MODEL_CATALOG',
+        mappingObservedAt: '2026-12-04',
+        salesGroupId: 'default',
+        officialPriceSourceUrl: modelSourceUrl('gpt-6-astra'),
+        sourceObservedAt: '2026-12-04',
+        serviceTier: 'standard',
+        contextTier: 'short',
+        comparisonRatio: '0.06',
+        officialPrices: {
+          input: PRICE('10.00'),
+          output: PRICE('50.00'),
+          cacheCreate: PRICE('12.50'),
+          cacheRead: PRICE('1.00'),
+        },
+      },
+      {
+        publicModelId: 'gpt-6-sol',
+        canonicalModelId: 'gpt-6-sol',
+        mappingEvidenceType: 'PRODUCTION_CHANNEL_AND_UPSTREAM_MODEL_CATALOG',
+        mappingObservedAt: '2026-12-04',
+        salesGroupId: 'default',
+        officialPriceSourceUrl: modelSourceUrl('gpt-6-sol'),
+        sourceObservedAt: '2026-12-04',
+        serviceTier: 'standard',
+        contextTier: 'short',
+        comparisonRatio: '0.06',
+        officialPrices: {
+          input: PRICE('2.00'),
+          output: PRICE('10.00'),
+          cacheCreate: PRICE('2.50'),
+          cacheRead: PRICE('0.20'),
         },
       },
       {
@@ -153,25 +208,6 @@ export const PUBLIC_COMPARISON_CATALOG: PublicComparisonGroup[] = [
         },
       },
       {
-        publicModelId: 'gpt-5.5',
-        canonicalModelId: 'gpt-5.5',
-        mappingEvidenceType:
-          'OWNER_PROVIDED_PRODUCTION_CONFIGURATION_ATTESTATION',
-        mappingObservedAt: MAPPING_OBSERVED_AT,
-        salesGroupId: 'default',
-        officialPriceSourceUrl: modelSourceUrl('gpt-5.5'),
-        sourceObservedAt: SOURCE_OBSERVED_AT,
-        serviceTier: 'standard',
-        contextTier: 'short',
-        comparisonRatio: '0.06',
-        officialPrices: {
-          input: PRICE('5.00'),
-          output: PRICE('30.00'),
-          cacheCreate: 'not_applicable',
-          cacheRead: PRICE('0.50'),
-        },
-      },
-      {
         publicModelId: 'gpt-5.6-terra',
         canonicalModelId: 'gpt-5.6-terra',
         mappingEvidenceType:
@@ -188,44 +224,6 @@ export const PUBLIC_COMPARISON_CATALOG: PublicComparisonGroup[] = [
           output: PRICE('12.00'),
           cacheCreate: PRICE('2.50'),
           cacheRead: PRICE('0.20'),
-        },
-      },
-      {
-        publicModelId: 'gpt-5.6-luna',
-        canonicalModelId: 'gpt-5.6-luna',
-        mappingEvidenceType:
-          'OWNER_PROVIDED_PRODUCTION_CONFIGURATION_ATTESTATION',
-        mappingObservedAt: MAPPING_OBSERVED_AT,
-        salesGroupId: 'default',
-        officialPriceSourceUrl: modelSourceUrl('gpt-5.6-luna'),
-        sourceObservedAt: SOURCE_OBSERVED_AT,
-        serviceTier: 'standard',
-        contextTier: 'short',
-        comparisonRatio: '0.06',
-        officialPrices: {
-          input: PRICE('0.20'),
-          output: PRICE('1.20'),
-          cacheCreate: PRICE('0.25'),
-          cacheRead: PRICE('0.02'),
-        },
-      },
-      {
-        publicModelId: 'gpt-5.4-mini',
-        canonicalModelId: 'gpt-5.4-mini',
-        mappingEvidenceType:
-          'OWNER_PROVIDED_PRODUCTION_CONFIGURATION_ATTESTATION',
-        mappingObservedAt: MAPPING_OBSERVED_AT,
-        salesGroupId: 'default',
-        officialPriceSourceUrl: modelSourceUrl('gpt-5.4-mini'),
-        sourceObservedAt: SOURCE_OBSERVED_AT,
-        serviceTier: 'standard',
-        contextTier: 'short',
-        comparisonRatio: '0.06',
-        officialPrices: {
-          input: PRICE('0.75'),
-          output: PRICE('4.50'),
-          cacheCreate: 'not_applicable',
-          cacheRead: PRICE('0.075'),
         },
       },
     ],

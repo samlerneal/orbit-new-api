@@ -24,13 +24,13 @@ function validComparisonModels(): PricingModel[] {
   const ratios = [
     [0.24, 5, 0.05, 1.25],
     [0.06, 5, 0.05, 1.25],
+    [0.06, 5, 0.05, 1.25],
     [0.03, 5, 0.05, 1.25],
+    [0.3, 5, 0.1, 1.25],
+    [0.06, 5, 0.1, 1.25],
     [0.003, 5, 0.1, 1.25],
     [0.15, 6, 0.1, 1.25],
-    [0.15, 6, 0.1, null],
     [0.06, 6, 0.1, 1.25],
-    [0.006, 6, 0.1, 1.25],
-    [0.0225, 6, 0.1, null],
   ] as const
 
   return PUBLIC_COMPARISON_CATALOG[0].models.map((catalogModel, index) => ({
@@ -86,6 +86,20 @@ function assertSixColumnTable(width: number) {
   )
   const rows = tables[0].querySelectorAll('tbody tr')
   assert.equal(rows.length, 9)
+  assert.deepEqual(
+    [...rows].map((row) => row.getAttribute('data-model-name')),
+    [
+      'gpt-6.2-astra',
+      'gpt-6.2-sol',
+      'gpt-6.1-sol',
+      'gpt-6.1-terra',
+      'gpt-6-astra',
+      'gpt-6-sol',
+      'gpt-6-luna',
+      'gpt-5.6-sol',
+      'gpt-5.6-terra',
+    ]
+  )
   assert.equal(
     new Set([...rows].map((row) => row.getAttribute('data-model-name'))).size,
     9

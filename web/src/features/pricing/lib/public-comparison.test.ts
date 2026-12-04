@@ -2,7 +2,10 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import { PUBLIC_COMPARISON_CATALOG } from '../public-comparison-catalog'
+import {
+  PUBLIC_COMPARISON_CATALOG,
+  type PublicComparisonGroup,
+} from '../public-comparison-catalog'
 import type { PricingModel } from '../types'
 import {
   canShowGroupComparison,
@@ -31,18 +34,18 @@ function model(
 
 const validModels = [
   model('gpt-5.6-sol', 0.15, 6, 0.1, 1.25),
-  model('gpt-5.5', 0.15, 6, 0.1, null),
   model('gpt-5.6-terra', 0.06, 6, 0.1, 1.25),
-  model('gpt-5.6-luna', 0.006, 6, 0.1, 1.25),
-  model('gpt-5.4-mini', 0.0225, 6, 0.1, null),
   model('gpt-6.2-astra', 0.24, 5, 0.05, 1.25),
   model('gpt-6.2-sol', 0.06, 5, 0.05, 1.25),
+  model('gpt-6.1-sol', 0.06, 5, 0.05, 1.25),
   model('gpt-6.1-terra', 0.03, 5, 0.05, 1.25),
+  model('gpt-6-astra', 0.3, 5, 0.1, 1.25),
+  model('gpt-6-sol', 0.06, 5, 0.1, 1.25),
   model('gpt-6-luna', 0.003, 5, 0.1, 1.25),
 ]
 
 describe('public comparison', () => {
-  test('shows current and legacy catalog models at 6% and 94% savings', () => {
+  test('shows all nine approved models at 6% and 94% savings', () => {
     const results = getPublicComparisonResults(
       validModels,
       PUBLIC_COMPARISON_CATALOG
@@ -55,32 +58,67 @@ describe('public comparison', () => {
     assert.ok(results.every((result) => result.savingsPercent === 94))
   })
 
-  test('lists the four refreshed models first with their own current prices', () => {
+  test('lists only the approved standard models with exact per-model prices', () => {
     const results = getPublicComparisonResults(
       validModels,
       PUBLIC_COMPARISON_CATALOG
     )
     assert.deepEqual(
-      results.slice(0, 4).map((result) => result.model.model_name),
-      ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']
+      results.map((result) => result.model.model_name),
+      [
+        'gpt-6.2-astra',
+        'gpt-6.2-sol',
+        'gpt-6.1-sol',
+        'gpt-6.1-terra',
+        'gpt-6-astra',
+        'gpt-6-sol',
+        'gpt-6-luna',
+        'gpt-5.6-sol',
+        'gpt-5.6-terra',
+      ]
     )
     assert.deepEqual(
-      results
-        .slice(0, 4)
-        .map((result) =>
-          Object.fromEntries(
-            Object.entries(result.salePrices).map(([dimension, amount]) => [
-              dimension,
-              amount === null ? null : Number(amount.toFixed(8)),
-            ])
-          )
-        ),
+      results.map((result) =>
+        Object.fromEntries(
+          Object.entries(result.salePrices).map(([dimension, amount]) => [
+            dimension,
+            amount === null ? null : Number(amount.toFixed(8)),
+          ])
+        )
+      ),
       [
         { input: 0.48, output: 2.4, cacheCreate: 0.6, cacheRead: 0.024 },
         { input: 0.12, output: 0.6, cacheCreate: 0.15, cacheRead: 0.006 },
+        { input: 0.12, output: 0.6, cacheCreate: 0.15, cacheRead: 0.006 },
         { input: 0.06, output: 0.3, cacheCreate: 0.075, cacheRead: 0.003 },
+        { input: 0.6, output: 3, cacheCreate: 0.75, cacheRead: 0.06 },
+        { input: 0.12, output: 0.6, cacheCreate: 0.15, cacheRead: 0.012 },
         { input: 0.006, output: 0.03, cacheCreate: 0.0075, cacheRead: 0.0006 },
+        { input: 0.3, output: 1.8, cacheCreate: 0.375, cacheRead: 0.03 },
+        { input: 0.12, output: 0.72, cacheCreate: 0.15, cacheRead: 0.012 },
       ]
+    )
+  })
+
+  test('does not promote retired or nonstandard models from stale API data', () => {
+    const excluded = [
+      'gpt-5.4-mini',
+      'gpt-5.5',
+      'gpt-5.5-pro',
+      'gpt-5.6-luna',
+      'gpt-6-chat-thinking',
+      'codex-auto-review',
+    ]
+    const results = getPublicComparisonResults(
+      [
+        ...validModels,
+        ...excluded.map((name) => model(name, 0.15, 6, 0.1, 1.25)),
+      ],
+      PUBLIC_COMPARISON_CATALOG
+    )
+    assert.equal(results.length, 9)
+    assert.ok(
+      results.every((result) => !excluded.includes(result.model.model_name))
     )
   })
 
@@ -122,11 +160,11 @@ describe('public comparison', () => {
 
   test('suppresses a group when a required cache ratio is missing or invalid', () => {
     const results = getPublicComparisonResults(
-      [
-        ...validModels.slice(0, 2),
-        model('gpt-5.6-terra', 0.06, 6, null, 1.25),
-        ...validModels.slice(3),
-      ],
+      validModels.map((item) =>
+        item.model_name === 'gpt-5.6-terra'
+          ? { ...item, cache_ratio: null }
+          : item
+      ),
       PUBLIC_COMPARISON_CATALOG
     )
     assert.equal(
@@ -149,36 +187,28 @@ describe('public comparison', () => {
   })
 
   test('does not calculate catalog dimensions marked not_applicable', () => {
-    const guardedGpt55 = model('gpt-5.5', 0.15, 6, 0.1, null)
-    const guardedGpt54Mini = model('gpt-5.4-mini', 0.0225, 6, 0.1, null)
-    for (const guardedModel of [guardedGpt55, guardedGpt54Mini]) {
-      Object.defineProperty(guardedModel, 'create_cache_ratio', {
-        get: () => {
-          throw new Error('not_applicable cache creation was calculated')
+    const guardedModel = model('gpt-6.2-astra', 0.24, 5, 0.05, null)
+    Object.defineProperty(guardedModel, 'create_cache_ratio', {
+      get: () => {
+        throw new Error('not_applicable cache creation was calculated')
+      },
+    })
+    const catalogModel = PUBLIC_COMPARISON_CATALOG[0].models[0]
+    const group: PublicComparisonGroup = {
+      ...PUBLIC_COMPARISON_CATALOG[0],
+      models: [
+        {
+          ...catalogModel,
+          officialPrices: {
+            ...catalogModel.officialPrices,
+            cacheCreate: 'not_applicable',
+          },
         },
-      })
-    }
-
-    const results = getPublicComparisonResults(
-      [
-        validModels[0],
-        guardedGpt55,
-        validModels[2],
-        validModels[3],
-        guardedGpt54Mini,
       ],
-      PUBLIC_COMPARISON_CATALOG
-    )
-    const gpt55 = results.find(
-      (result) => result.model.model_name === 'gpt-5.5'
-    )
-    const gpt54Mini = results.find(
-      (result) => result.model.model_name === 'gpt-5.4-mini'
-    )
-
-    assert.equal(gpt55?.salePrices.cacheCreate, null)
-    assert.equal(gpt55?.officialPrices.cacheCreate, null)
-    assert.equal(gpt54Mini?.salePrices.cacheCreate, null)
-    assert.equal(gpt54Mini?.officialPrices.cacheCreate, null)
+    }
+    const results = getPublicComparisonResults([guardedModel], [group])
+    assert.equal(results.length, 1)
+    assert.equal(results[0].salePrices.cacheCreate, null)
+    assert.equal(results[0].officialPrices.cacheCreate, null)
   })
 })
