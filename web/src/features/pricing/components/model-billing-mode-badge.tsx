@@ -40,6 +40,8 @@ export function ModelBillingModeBadge(props: ModelBillingModeBadgeProps) {
   } else if (isTokenBasedModel(props.model)) {
     label = t('Token-based')
     variant = 'info'
+  } else if (props.model.model_name === 'gpt-image-2') {
+    label = t('Per image')
   }
 
   return (

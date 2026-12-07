@@ -28,6 +28,7 @@ import { usePricingData } from './hooks/use-pricing-data'
 import {
   canShowGroupComparison,
   getPublicComparisonResults,
+  getPublicImagePrice,
 } from './lib/public-comparison'
 import {
   PUBLIC_COMPARISON_CATALOG,
@@ -99,11 +100,13 @@ function SupplierNavigation({ suppliers }: { suppliers: PricingVendor[] }) {
 
 function ProductGroupNavigation({
   groups,
+  hasImagePricing,
 }: {
   groups: PublicComparisonGroup[]
+  hasImagePricing: boolean
 }) {
   const { t } = useTranslation()
-  if (groups.length === 0) return null
+  if (groups.length === 0 && !hasImagePricing) return null
 
   return (
     <nav
@@ -120,6 +123,11 @@ function ProductGroupNavigation({
           {group.displayName.split(' · ')[0]}
         </span>
       ))}
+      {hasImagePricing && (
+        <span className='border-primary text-foreground border-b-2 px-3 py-2 text-sm font-semibold'>
+          {t('Image generation')}
+        </span>
+      )}
     </nav>
   )
 }
@@ -130,9 +138,16 @@ export function PricingCatalogLayout(props: PricingCatalogLayoutProps) {
     () => getCatalogProjection(props.models, props.vendors),
     [props.models, props.vendors]
   )
+  const imagePrice = getPublicImagePrice(props.models, props.usdExchangeRate)
+  const imageVendor = props.vendors.find(
+    (vendor) => vendor.id === imagePrice?.model.vendor_id
+  )
   const suppliers = [
     ...new Map(
-      projection.map((item) => [item.vendor.id, item.vendor])
+      [
+        ...projection.map((item) => item.vendor),
+        ...(imageVendor ? [imageVendor] : []),
+      ].map((vendor) => [vendor.id, vendor])
     ).values(),
   ]
   const groups = projection.map((item) => item.group)
@@ -162,14 +177,17 @@ export function PricingCatalogLayout(props: PricingCatalogLayoutProps) {
       </header>
 
       <SupplierNavigation suppliers={suppliers} />
-      <ProductGroupNavigation groups={groups} />
+      <ProductGroupNavigation
+        groups={groups}
+        hasImagePricing={imagePrice !== null}
+      />
 
       <main
         className='min-w-0'
         data-pricing-block='catalog-table'
         data-public-comparison={groups.length > 0 ? 'ready' : 'hidden'}
       >
-        {groups.length === 0 || catalogModels.length === 0 ? (
+        {catalogModels.length === 0 && !imagePrice ? (
           <div className='rounded-xl border border-dashed px-6 py-16 text-center'>
             <p className='text-muted-foreground'>{t('No models found')}</p>
           </div>
@@ -177,6 +195,7 @@ export function PricingCatalogLayout(props: PricingCatalogLayoutProps) {
           <PricingTable
             models={catalogModels}
             groups={groups}
+            imagePrice={imagePrice}
             usdExchangeRate={props.usdExchangeRate}
             onModelClick={props.onModelClick}
           />

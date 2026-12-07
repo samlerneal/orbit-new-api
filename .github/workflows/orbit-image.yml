@@ -61,6 +61,10 @@ jobs:
         working-directory: web
         run: bun run test:image-studio
 
+      - name: Run pricing and navigation regressions
+        working-directory: web
+        run: bun run test:critical-node
+
       - name: Build frontend
         working-directory: web
         env:

@@ -15,6 +15,7 @@ import {
 } from '../../lib/public-comparison'
 import { PUBLIC_COMPARISON_CATALOG } from '../../public-comparison-catalog'
 import type { PricingModel } from '../../types'
+import { ModelBillingModeBadge } from '../model-billing-mode-badge'
 import {
   ComparisonSavingsBadge,
   PricingTable,
@@ -25,6 +26,23 @@ let container: HTMLDivElement
 let root: Root
 let copiedValues: string[]
 let parentClicks: number
+
+test('image fixed pricing uses a per-image badge instead of per-request billing', async () => {
+  await act(async () =>
+    root.render(
+      createElement(ModelBillingModeBadge, {
+        model: {
+          ...validComparisonModels()[0],
+          model_name: 'gpt-image-2',
+          quota_type: 1,
+          model_price: 0.03 / 7,
+        },
+      })
+    )
+  )
+  assert.match(container.textContent ?? '', /Per image/)
+  assert.doesNotMatch(container.textContent ?? '', /Per Request/)
+})
 
 function comparisonResult(index: number): PublicComparisonResult {
   const catalogModel = PUBLIC_COMPARISON_CATALOG[0].models[index]

@@ -16,6 +16,35 @@ import { calculateTokenPriceInUsd } from './price'
 
 const RATIO_TOLERANCE = 0.000001
 
+export type PublicImagePrice = { model: PricingModel; unitPriceInUsd: number }
+
+export function getPublicImagePrice(
+  models: PricingModel[],
+  usdExchangeRate: number
+): PublicImagePrice | null {
+  const model = models.find((item) => item.model_name === 'gpt-image-2')
+  const price = model?.model_price
+  const ratio = model?.group_ratio?.default
+  if (
+    !model ||
+    model.quota_type !== 1 ||
+    model.billing_expr ||
+    !model.enable_groups.includes('default') ||
+    price === undefined ||
+    !Number.isFinite(price) ||
+    price <= 0 ||
+    ratio === undefined ||
+    !Number.isFinite(ratio) ||
+    ratio <= 0
+  ) {
+    return null
+  }
+  const unitPriceInUsd = price * ratio
+  return convertUsdToCny(unitPriceInUsd, usdExchangeRate) === null
+    ? null
+    : { model, unitPriceInUsd }
+}
+
 export type PublicPriceDimension =
   | 'input'
   | 'output'

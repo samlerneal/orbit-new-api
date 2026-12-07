@@ -24,6 +24,15 @@ const temporaryDirectory = await mkdtemp(
 )
 
 const testEntries = [
+  [
+    'pricing-layout',
+    'src/features/pricing/components/__tests__/pricing-page-layout.test.tsx',
+  ],
+  [
+    'pricing-table',
+    'src/features/pricing/components/__tests__/pricing-table.test.tsx',
+  ],
+  ['pricing-comparison', 'src/features/pricing/lib/public-comparison.test.ts'],
   ['root-auth-bootstrap', 'src/routes/__tests__/root-auth-bootstrap.test.tsx'],
   [
     'authenticated-navigation',

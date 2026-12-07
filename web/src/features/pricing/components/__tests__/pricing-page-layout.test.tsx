@@ -1,6 +1,7 @@
 /* Copyright (C) 2023-2026 QuantumNous */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { after, afterEach, before, beforeEach, describe, test } from 'node:test'
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
@@ -19,6 +20,18 @@ const OWNER_GROUP_DESCRIPTION =
 let container: HTMLDivElement
 let root: Root
 let PricingCatalogLayout: typeof import('../../index').PricingCatalogLayout
+
+const imageModel: PricingModel = {
+  id: 99,
+  model_name: 'gpt-image-2',
+  vendor_id: 4,
+  quota_type: 1,
+  model_price: 0.03 / 7,
+  model_ratio: 0,
+  completion_ratio: 0,
+  enable_groups: ['default'],
+  group_ratio: { default: 1 },
+}
 
 function validComparisonModels(): PricingModel[] {
   const ratios = [
@@ -127,6 +140,93 @@ after(() => {
 })
 
 describe('public pricing page layout', () => {
+  test('shows per-image CNY prices beside the existing text catalog without token or official discounts', async () => {
+    await renderLayout({
+      models: [...validComparisonModels(), imageModel],
+      usdExchangeRate: 7,
+    })
+    assert.equal(container.querySelectorAll('table').length, 2)
+    assert.equal(container.querySelectorAll('[data-model-name]').length, 8)
+    const imageGroup = container.querySelector(
+      '[data-pricing-group="gpt-image"]'
+    )
+    assert.ok(imageGroup)
+    assert.deepEqual(
+      [...imageGroup.querySelectorAll('[data-site-price-value]')].map(
+        (node) => node.textContent
+      ),
+      ['¥0.03', '¥0.03', '¥0.03']
+    )
+    for (const size of ['1024 × 1024', '1536 × 1024', '1024 × 1536']) {
+      assert.ok(imageGroup.textContent?.includes(size))
+    }
+    assert.match(imageGroup.textContent ?? '', /per image/)
+    assert.equal(imageGroup.querySelector('[data-official-price]'), null)
+    assert.equal(imageGroup.querySelector('[data-pricing-savings-badge]'), null)
+    assert.match(
+      container.querySelector('[data-pricing-block="product-group-navigation"]')
+        ?.textContent ?? '',
+      /Image generation/
+    )
+  })
+
+  test('keeps image-only catalogs visible and uses current group and currency rates', async () => {
+    await renderLayout({ models: [imageModel], usdExchangeRate: 7 })
+    assert.doesNotMatch(container.textContent ?? '', /No models found/)
+    assert.match(container.textContent ?? '', /OpenAI/)
+    await renderLayout({
+      models: [
+        { ...imageModel, model_price: 0.02, group_ratio: { default: 0.5 } },
+      ],
+      usdExchangeRate: 7.2,
+    })
+    assert.deepEqual(
+      [...container.querySelectorAll('[data-site-price-value]')].map(
+        (node) => node.textContent
+      ),
+      ['¥0.072', '¥0.072', '¥0.072']
+    )
+  })
+
+  test('does not advertise unconfigured, token-priced, or unavailable image pricing', async () => {
+    for (const invalid of [
+      { ...imageModel, model_price: undefined },
+      { ...imageModel, model_price: -1 },
+      { ...imageModel, model_price: Number.NaN },
+      { ...imageModel, group_ratio: undefined },
+      { ...imageModel, group_ratio: { default: 0 } },
+      { ...imageModel, enable_groups: ['private'] },
+      { ...imageModel, quota_type: 0 },
+      { ...imageModel, billing_expr: '1' },
+    ]) {
+      await renderLayout({ models: [invalid], usdExchangeRate: 7 })
+      assert.equal(
+        container.querySelector('[data-pricing-group="gpt-image"]'),
+        null
+      )
+    }
+  })
+
+  test('opens image model details with pointer and keyboard activation', async () => {
+    const selected: string[] = []
+    await renderLayout({
+      models: [imageModel],
+      usdExchangeRate: 7,
+      onModelClick: (name) => selected.push(name),
+    })
+    const row = container.querySelector<HTMLElement>(
+      '[data-model-name="gpt-image-2"]'
+    )
+    assert.ok(row)
+    await act(async () => row.click())
+    await act(async () =>
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+      )
+    )
+    assert.deepEqual(selected, ['gpt-image-2', 'gpt-image-2'])
+  })
+
   test('uses one accessible six-column table at every locked viewport', async () => {
     for (const width of VIEWPORT_WIDTHS) {
       Object.defineProperty(window, 'innerWidth', {
@@ -273,23 +373,32 @@ describe('public pricing page layout', () => {
     )
 
     const source = readFileSync(
-      new URL('../../index.tsx', import.meta.url),
+      resolve('src/features/pricing/index.tsx'),
       'utf8'
     )
     assert.doesNotMatch(source, /SearchBar|PricingToolbar|useFilters/)
     assert.doesNotMatch(source, /ModelCardGrid|viewMode|filteredModels/)
   })
 
-  test('keeps all new page labels translated in four locales', () => {
-    const localeDirectory = new URL(
-      '../../../../i18n/locales/',
-      import.meta.url
-    )
-    for (const filename of ['zh.json', 'zh-TW.json', 'en.json', 'ru.json']) {
+  test('keeps all new page labels translated in all supported locales', () => {
+    const localeDirectory = resolve('src/i18n/locales')
+    for (const filename of [
+      'zh.json',
+      'zh-TW.json',
+      'en.json',
+      'ru.json',
+      'fr.json',
+      'ja.json',
+      'vi.json',
+    ]) {
       const locale = JSON.parse(
-        readFileSync(new URL(filename, localeDirectory), 'utf8')
+        readFileSync(resolve(localeDirectory, filename), 'utf8')
       ) as { translation: Record<string, string> }
       for (const key of [
+        'Image generation',
+        'per image',
+        'Per image',
+        'Pro accounts · Fixed price per generated image',
         'Model pricing',
         'Text models billed by multiplier · Image models billed per image',
         'Site price',
@@ -305,7 +414,7 @@ describe('public pricing page layout', () => {
 
   test('reuses the shared footer after the pricing content without copying its implementation', () => {
     const source = readFileSync(
-      new URL('../../index.tsx', import.meta.url),
+      resolve('src/features/pricing/index.tsx'),
       'utf8'
     )
     assert.match(
