@@ -402,7 +402,7 @@ function ImagePricingTable(props: {
             <tr>
               <th
                 scope='col'
-                className='bg-muted/95 sticky left-0 z-20 min-w-52 p-3'
+                className='bg-muted/95 sticky left-0 z-20 w-52 min-w-52 p-3 sm:w-auto'
               >
                 {t('Model')}
               </th>
