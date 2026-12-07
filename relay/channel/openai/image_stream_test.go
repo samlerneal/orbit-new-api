@@ -120,11 +120,11 @@ func imageStudioBadCompressedData(t *testing.T, width, height uint32) string {
 
 func TestPNGDimensionsFromBase64HonorsExactDecodedLimitWithPadding(t *testing.T) {
 	exactLimit := imageStudioPNGWithLength(t, 1024, 1024, imageStudioMaxDecodedBytes)
-	_, err := pngDimensionsFromBase64(exactLimit, imageStudioDimensions{width: 1024, height: 1024})
+	_, err := prepareImageStudioPNG(exactLimit, imageStudioDimensions{width: 1024, height: 1024}, false)
 	require.NoError(t, err)
 
 	overLimit := imageStudioPNGWithLength(t, 1024, 1024, imageStudioMaxDecodedBytes+1)
-	_, err = pngDimensionsFromBase64(overLimit, imageStudioDimensions{width: 1024, height: 1024})
+	_, err = prepareImageStudioPNG(overLimit, imageStudioDimensions{width: 1024, height: 1024}, false)
 	require.Error(t, err)
 }
 
@@ -139,7 +139,7 @@ func imageStudioPNGBadCRC(t *testing.T, width, height uint32) string {
 func TestValidateImageStudioResponseRejectsNonStringContext(t *testing.T) {
 	c, _, _, _ := newImageTestContext(t, "", "application/json", false)
 	c.Set(imageStudioExpectedSizeContextKey, 1024)
-	err := validateImageStudioResponse(c, []byte(`{"data":[{"b64_json":"`+imageStudioPNG(1024, 1024)+`"}]}`))
+	_, err := prepareImageStudioResponse(c, []byte(`{"data":[{"b64_json":"`+imageStudioPNG(1024, 1024)+`"}]}`))
 	validationErr, ok := err.(*imageStudioValidationError)
 	require.True(t, ok)
 	require.Equal(t, imageStudioReasonExpectedSizeInvalid, validationErr.reason)
@@ -156,6 +156,7 @@ func TestValidateImageStudioResponseClassifiesSafeFailureReasons(t *testing.T) {
 		wantActual imageStudioDimensions
 	}{
 		{"image count mismatch", `{"data":[]}`, imageStudioReasonImageCountMismatch, imageStudioDimensions{}},
+		{"data must be an array", `{"data":{"#":1,"0":{"b64_json":"` + validPNG + `"}}}`, imageStudioReasonImageCountMismatch, imageStudioDimensions{}},
 		{"missing b64", `{"data":[{}]}`, imageStudioReasonB64Missing, imageStudioDimensions{}},
 		{"non-string b64", `{"data":[{"b64_json":1}]}`, imageStudioReasonB64Invalid, imageStudioDimensions{}},
 		{"invalid b64", `{"data":[{"b64_json":"not-base64"}]}`, imageStudioReasonB64Invalid, imageStudioDimensions{}},
@@ -166,7 +167,7 @@ func TestValidateImageStudioResponseClassifiesSafeFailureReasons(t *testing.T) {
 			c, _, _, _ := newImageTestContext(t, "", "application/json", false)
 			c.Set(imageStudioExpectedSizeContextKey, "1024x1024")
 
-			err := validateImageStudioResponse(c, []byte(testCase.body))
+			_, err := prepareImageStudioResponse(c, []byte(testCase.body))
 
 			validationErr, ok := err.(*imageStudioValidationError)
 			require.True(t, ok)

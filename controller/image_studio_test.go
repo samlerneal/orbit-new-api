@@ -80,7 +80,7 @@ func TestImageStudioNoChannelStopsBeforeTheRelay(t *testing.T) {
 		upstreamCalls++
 	})
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/pg/images/generations", bytes.NewBufferString(`{"prompt":"safe"}`))
+	request := httptest.NewRequest(http.MethodPost, "/pg/images/generations", bytes.NewBufferString(`{"prompt":"safe","aspect":"square"}`))
 	request.Header.Set("Content-Type", gin.MIMEJSON)
 
 	engine.ServeHTTP(recorder, request)

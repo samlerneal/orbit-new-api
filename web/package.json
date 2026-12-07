@@ -19,6 +19,7 @@
     "check:public-content": "bun scripts/check-public-content.ts",
     "test:public-chat-single-space": "\"$npm_execpath\" scripts/test-public-chat-single-space.mjs",
     "test:critical-node": "node scripts/test-critical-node.mjs",
+    "test:image-studio": "node scripts/test-image-studio.mjs",
     "knip": "knip"
   },
   "dependencies": {

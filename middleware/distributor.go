@@ -38,15 +38,29 @@ type imageStudioRequest struct {
 }
 
 type imageStudioAspectPolicy struct {
-	size    string
-	enabled bool
+	size         string
+	enabled      bool
+	promptPrefix string
+	promptSuffix string
 }
 
 var imageStudioAspectPolicies = map[string]imageStudioAspectPolicy{
-	"square":    {size: "1024x1024", enabled: true},
-	"landscape": {size: "1536x1024", enabled: true},
-	"portrait":  {size: "1024x1536", enabled: false},
-	"custom":    {enabled: false},
+	"square": {
+		size: "1024x1024", enabled: true,
+		promptPrefix: "输出画布要求：仅生成一张正方形图片，整体画布宽高比严格为1:1，目标尺寸1024×1024。将完整场景重新构图到正方形画布中，不使用横向或竖向画布，不加边框或留白补边。场景里的长条物体、横向景物、竖向人物都不改变画布比例。",
+		promptSuffix: "最终输出必须是正方形画布，宽高比1:1，保留主要主体的完整性。",
+	},
+	"landscape": {
+		size: "1536x1024", enabled: true,
+		promptPrefix: "输出画布要求：仅生成一张横向图片，整体画布宽高比严格为3:2，目标尺寸宽1536像素、高1024像素。将完整场景重新构图到横向画布中，不使用正方形或竖向画布，不加边框或留白补边。场景里的竖向人物、细长建筑不改变画布比例。",
+		promptSuffix: "最终输出必须是横向画布，宽高比3:2，保留主要主体的完整性。",
+	},
+	"portrait": {
+		size: "1024x1536", enabled: true,
+		promptPrefix: "输出画布要求：仅生成一张竖向图片，整体画布宽高比严格为2:3，目标尺寸宽1024像素、高1536像素。将完整场景重新构图到竖向画布中，不使用正方形或横向画布，不加边框或留白补边。场景里的横向景物、长条物体不改变画布比例。",
+		promptSuffix: "最终输出必须是竖向画布，宽高比2:3，保留主要主体的完整性。",
+	},
+	"custom": {enabled: false},
 }
 
 const imageStudioExpectedSizeContextKey = "image_studio_expected_size"
@@ -90,6 +104,10 @@ func normalizeImageStudioRequest(c *gin.Context) error {
 	if prompt == "" || utf8.RuneCountInString(prompt) > imageStudioPromptLimit {
 		return errors.New("invalid image studio prompt")
 	}
+	if policy.promptPrefix != "" {
+		// Preserve the evaluated wording independently for each aspect policy.
+		prompt = policy.promptPrefix + "\n场景内容：" + prompt + "\n" + policy.promptSuffix
+	}
 	fixedBody, err := common.Marshal(dto.ImageRequest{
 		Model:          "gpt-image-2",
 		Prompt:         prompt,
@@ -109,6 +127,7 @@ func normalizeImageStudioRequest(c *gin.Context) error {
 	c.Request.ContentLength = int64(len(fixedBody))
 	c.Request.Header.Set("Content-Type", gin.MIMEJSON)
 	c.Set(imageStudioExpectedSizeContextKey, size)
+	common.SetContextKey(c, constant.ContextKeyImageStudioSquareNormalization, aspect == "square")
 	return nil
 }
 

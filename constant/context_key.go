@@ -55,6 +55,8 @@ const (
 	ContextKeyLocalCountTokens ContextKey = "local_count_tokens"
 
 	ContextKeySystemPromptOverride ContextKey = "system_prompt_override"
+	// Only the server-owned Image Studio square policy may downsample a square source.
+	ContextKeyImageStudioSquareNormalization ContextKey = "image_studio_square_normalization"
 
 	// ContextKeyFileSourcesToCleanup stores file sources that need cleanup when request ends
 	ContextKeyFileSourcesToCleanup ContextKey = "file_sources_to_cleanup"

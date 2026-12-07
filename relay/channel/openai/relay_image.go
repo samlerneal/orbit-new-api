@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/crc32"
+	"image"
 	"image/png"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -25,10 +27,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"golang.org/x/image/draw"
 )
 
 const imageStudioExpectedSizeContextKey = "image_studio_expected_size"
 const imageStudioMaxDecodedBytes = 20 * 1024 * 1024
+const imageStudioMaxResponseBytes = (imageStudioMaxDecodedBytes+2)/3*4 + 1024*1024
+const imageStudioMaxSourceEdge = 4096
 
 type imageStudioDimensions struct {
 	width  uint32
@@ -44,6 +49,7 @@ const (
 	imageStudioReasonB64Invalid          imageStudioValidationReason = "B64_INVALID"
 	imageStudioReasonPNGInvalid          imageStudioValidationReason = "PNG_INVALID"
 	imageStudioReasonDimensionMismatch   imageStudioValidationReason = "DIMENSION_MISMATCH"
+	imageStudioReasonNormalizationFailed imageStudioValidationReason = "NORMALIZATION_FAILED"
 )
 
 type imageStudioValidationError struct {
@@ -77,15 +83,17 @@ func parseImageStudioSize(value string) (imageStudioDimensions, bool) {
 	if _, err := fmt.Sscanf(value, "%dx%d", &dimensions.width, &dimensions.height); err != nil || dimensions.width == 0 || dimensions.height == 0 {
 		return imageStudioDimensions{}, false
 	}
-	return dimensions, true
+	return dimensions, value == fmt.Sprintf("%dx%d", dimensions.width, dimensions.height)
 }
 
-func pngDimensionsFromBase64(value string, expected imageStudioDimensions) (imageStudioDimensions, error) {
+// prepareImageStudioPNG never crops, stretches, pads, or upscales a source.
+// Validate both the compressed size and dimensions before allocating decoded pixels.
+func prepareImageStudioPNG(value string, expected imageStudioDimensions, normalizeSquare bool) (string, error) {
 	if value == "" {
-		return imageStudioDimensions{}, newImageStudioValidationError(imageStudioReasonB64Missing, expected, imageStudioDimensions{})
+		return "", newImageStudioValidationError(imageStudioReasonB64Missing, expected, imageStudioDimensions{})
 	}
 	if len(value)%4 != 0 || strings.ContainsAny(value, " \t\r\n") {
-		return imageStudioDimensions{}, newImageStudioValidationError(imageStudioReasonB64Invalid, expected, imageStudioDimensions{})
+		return "", newImageStudioValidationError(imageStudioReasonB64Invalid, expected, imageStudioDimensions{})
 	}
 	padded := 0
 	if strings.HasSuffix(value, "==") {
@@ -95,61 +103,93 @@ func pngDimensionsFromBase64(value string, expected imageStudioDimensions) (imag
 	}
 	decodedLength := len(value)/4*3 - padded
 	if decodedLength < 33 || decodedLength > imageStudioMaxDecodedBytes {
-		return imageStudioDimensions{}, newImageStudioValidationError(imageStudioReasonB64Invalid, expected, imageStudioDimensions{})
+		return "", newImageStudioValidationError(imageStudioReasonB64Invalid, expected, imageStudioDimensions{})
 	}
 	decoded, err := base64.StdEncoding.DecodeString(value)
 	if err != nil || len(decoded) != decodedLength {
-		return imageStudioDimensions{}, newImageStudioValidationError(imageStudioReasonB64Invalid, expected, imageStudioDimensions{})
+		return "", newImageStudioValidationError(imageStudioReasonB64Invalid, expected, imageStudioDimensions{})
 	}
 	header := decoded[:33]
 	if string(header[:8]) != "\x89PNG\r\n\x1a\n" || binary.BigEndian.Uint32(header[8:12]) != 13 || string(header[12:16]) != "IHDR" || binary.BigEndian.Uint32(header[29:33]) != crc32.ChecksumIEEE(header[12:29]) {
-		return imageStudioDimensions{}, newImageStudioValidationError(imageStudioReasonPNGInvalid, expected, imageStudioDimensions{})
+		return "", newImageStudioValidationError(imageStudioReasonPNGInvalid, expected, imageStudioDimensions{})
 	}
 	dimensions := imageStudioDimensions{
 		width:  binary.BigEndian.Uint32(header[16:20]),
 		height: binary.BigEndian.Uint32(header[20:24]),
 	}
 	if dimensions.width == 0 || dimensions.height == 0 {
-		return imageStudioDimensions{}, newImageStudioValidationError(imageStudioReasonPNGInvalid, expected, dimensions)
+		return "", newImageStudioValidationError(imageStudioReasonPNGInvalid, expected, dimensions)
 	}
-	if dimensions != expected {
-		return imageStudioDimensions{}, newImageStudioValidationError(imageStudioReasonDimensionMismatch, expected, dimensions)
+	canDownsample := normalizeSquare && expected == (imageStudioDimensions{1024, 1024}) &&
+		dimensions.width == dimensions.height && dimensions.width >= expected.width
+	if dimensions.width > imageStudioMaxSourceEdge || dimensions.height > imageStudioMaxSourceEdge || (dimensions != expected && !canDownsample) {
+		return "", newImageStudioValidationError(imageStudioReasonDimensionMismatch, expected, dimensions)
 	}
 	config, err := png.DecodeConfig(bytes.NewReader(decoded))
 	if err != nil || config.Width != int(dimensions.width) || config.Height != int(dimensions.height) {
-		return imageStudioDimensions{}, newImageStudioValidationError(imageStudioReasonPNGInvalid, expected, dimensions)
+		return "", newImageStudioValidationError(imageStudioReasonPNGInvalid, expected, dimensions)
 	}
-	if _, err := png.Decode(bytes.NewReader(decoded)); err != nil {
-		return imageStudioDimensions{}, newImageStudioValidationError(imageStudioReasonPNGInvalid, expected, dimensions)
+	source, err := png.Decode(bytes.NewReader(decoded))
+	if err != nil {
+		return "", newImageStudioValidationError(imageStudioReasonPNGInvalid, expected, dimensions)
 	}
-	return dimensions, nil
+	if dimensions == expected {
+		return value, nil
+	}
+	destination := image.NewNRGBA(image.Rect(0, 0, int(expected.width), int(expected.height)))
+	draw.CatmullRom.Scale(destination, destination.Bounds(), source, source.Bounds(), draw.Src, nil)
+	var output bytes.Buffer
+	if err := png.Encode(&output, destination); err != nil {
+		return "", newImageStudioValidationError(imageStudioReasonNormalizationFailed, expected, dimensions)
+	}
+	return base64.StdEncoding.EncodeToString(output.Bytes()), nil
 }
 
-func validateImageStudioResponse(c *gin.Context, responseBody []byte) error {
+func prepareImageStudioResponse(c *gin.Context, responseBody []byte) ([]byte, error) {
 	expectedSize, ok := c.Get(imageStudioExpectedSizeContextKey)
 	if !ok {
-		return newImageStudioValidationError(imageStudioReasonExpectedSizeInvalid, imageStudioDimensions{}, imageStudioDimensions{})
+		return nil, newImageStudioValidationError(imageStudioReasonExpectedSizeInvalid, imageStudioDimensions{}, imageStudioDimensions{})
 	}
 	expectedSizeString, ok := expectedSize.(string)
 	if !ok {
-		return newImageStudioValidationError(imageStudioReasonExpectedSizeInvalid, imageStudioDimensions{}, imageStudioDimensions{})
+		return nil, newImageStudioValidationError(imageStudioReasonExpectedSizeInvalid, imageStudioDimensions{}, imageStudioDimensions{})
 	}
 	expected, ok := parseImageStudioSize(expectedSizeString)
 	if !ok {
-		return newImageStudioValidationError(imageStudioReasonExpectedSizeInvalid, imageStudioDimensions{}, imageStudioDimensions{})
+		return nil, newImageStudioValidationError(imageStudioReasonExpectedSizeInvalid, imageStudioDimensions{}, imageStudioDimensions{})
 	}
-	if gjson.GetBytes(responseBody, "data.#").Int() != 1 {
-		return newImageStudioValidationError(imageStudioReasonImageCountMismatch, expected, imageStudioDimensions{})
+	if !gjson.GetBytes(responseBody, "data").IsArray() || gjson.GetBytes(responseBody, "data.#").Int() != 1 {
+		return nil, newImageStudioValidationError(imageStudioReasonImageCountMismatch, expected, imageStudioDimensions{})
 	}
 	image := gjson.GetBytes(responseBody, "data.0")
 	if image.Type != gjson.JSON || !image.Get("b64_json").Exists() {
-		return newImageStudioValidationError(imageStudioReasonB64Missing, expected, imageStudioDimensions{})
+		return nil, newImageStudioValidationError(imageStudioReasonB64Missing, expected, imageStudioDimensions{})
 	}
 	if image.Get("b64_json").Type != gjson.String {
-		return newImageStudioValidationError(imageStudioReasonB64Invalid, expected, imageStudioDimensions{})
+		return nil, newImageStudioValidationError(imageStudioReasonB64Invalid, expected, imageStudioDimensions{})
 	}
-	_, err := pngDimensionsFromBase64(image.Get("b64_json").String(), expected)
-	return err
+	normalizeSquare := common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization) && expectedSizeString == "1024x1024"
+	prepared, err := prepareImageStudioPNG(image.Get("b64_json").String(), expected, normalizeSquare)
+	if err != nil {
+		return nil, err
+	}
+	if !normalizeSquare {
+		return responseBody, nil
+	}
+	responseBody, err = sjson.SetBytes(responseBody, "data.0.b64_json", prepared)
+	if err != nil {
+		return nil, newImageStudioValidationError(imageStudioReasonNormalizationFailed, expected, imageStudioDimensions{})
+	}
+	// Preserve usage and all unrelated fields; size metadata must describe delivered pixels.
+	for _, path := range []string{"size", "data.0.size"} {
+		if gjson.GetBytes(responseBody, path).Exists() {
+			responseBody, err = sjson.SetBytes(responseBody, path, expectedSizeString)
+			if err != nil {
+				return nil, newImageStudioValidationError(imageStudioReasonNormalizationFailed, expected, imageStudioDimensions{})
+			}
+		}
+	}
+	return responseBody, nil
 }
 
 func updateOpenAIImageCount(info *relaycommon.RelayInfo, count int64) {
@@ -164,9 +204,17 @@ func updateOpenAIImageCount(info *relaycommon.RelayInfo, count int64) {
 func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
-	responseBody, err := io.ReadAll(resp.Body)
+	var reader io.Reader = resp.Body
+	isImageStudio := c.Request.URL.Path == "/pg/images/generations"
+	if isImageStudio {
+		reader = io.LimitReader(reader, imageStudioMaxResponseBytes+1)
+	}
+	responseBody, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+	}
+	if isImageStudio && len(responseBody) > imageStudioMaxResponseBytes {
+		return nil, types.NewOpenAIError(fmt.Errorf("image studio response too large"), types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
 	var usageResp dto.SimpleResponse
@@ -178,14 +226,21 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	if oaiError := usageResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
-	if c.Request.URL.Path == "/pg/images/generations" {
-		if err := validateImageStudioResponse(c, responseBody); err != nil {
+	if isImageStudio {
+		responseBody, err = prepareImageStudioResponse(c, responseBody)
+		if err != nil {
 			if validationErr, ok := err.(*imageStudioValidationError); ok {
 				logger.LogError(c, validationErr.safeLogMessage())
 			} else {
 				logger.LogError(c, "image studio response rejected: reason=UNKNOWN expected=unknown actual=unknown")
 			}
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		}
+		if common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization) && c.GetString(imageStudioExpectedSizeContextKey) == "1024x1024" {
+			// The transformed JSON is uncompressed and no longer matches upstream validators.
+			for _, header := range []string{"Content-Encoding", "Content-MD5", "Digest", "Content-Digest", "Repr-Digest", "ETag"} {
+				resp.Header.Del(header)
+			}
 		}
 	}
 

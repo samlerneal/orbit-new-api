@@ -7,7 +7,10 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,17 +24,16 @@ func TestNormalizeImageStudioRequestReplacesClientSpecification(t *testing.T) {
 	require.NoError(t, err)
 	body, err := storage.Bytes()
 	require.NoError(t, err)
-	require.JSONEq(t, `{"model":"gpt-image-2","prompt":"山水","n":1,"size":"1536x1024","quality":"low","response_format":"b64_json","background":"opaque","output_format":"png","stream":false}`, string(body))
-	var rewritten struct {
-		Prompt string `json:"prompt"`
-		Model  string `json:"model"`
-	}
+	var rewritten dto.ImageRequest
 	require.NoError(t, common.UnmarshalBodyReusable(c, &rewritten))
-	require.Equal(t, "山水", rewritten.Prompt)
-	require.Equal(t, "gpt-image-2", rewritten.Model)
+	assert.Contains(t, rewritten.Prompt, "\n场景内容：山水\n")
+	rewritten.Prompt = "山水"
+	body, err = common.Marshal(rewritten)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"model":"gpt-image-2","prompt":"山水","n":1,"size":"1536x1024","quality":"low","response_format":"b64_json","background":"opaque","output_format":"png","stream":false}`, string(body))
 }
 
-func TestNormalizeImageStudioRequestMapsOnlyNativePresetSizes(t *testing.T) {
+func TestNormalizeImageStudioRequestAppliesIndependentAspectPolicies(t *testing.T) {
 	for _, testCase := range []struct {
 		aspect string
 		size   string
@@ -49,7 +51,18 @@ func TestNormalizeImageStudioRequestMapsOnlyNativePresetSizes(t *testing.T) {
 			require.NoError(t, err)
 			body, err := storage.Bytes()
 			require.NoError(t, err)
-			require.JSONEq(t, fmt.Sprintf(`{"model":"gpt-image-2","prompt":"safe","n":1,"size":"%s","quality":"low","response_format":"b64_json","background":"opaque","output_format":"png","stream":false}`, testCase.size), string(body))
+			var request dto.ImageRequest
+			require.NoError(t, common.Unmarshal(body, &request))
+			if testCase.aspect == "square" {
+				assert.Equal(t, "输出画布要求：仅生成一张正方形图片，整体画布宽高比严格为1:1，目标尺寸1024×1024。将完整场景重新构图到正方形画布中，不使用横向或竖向画布，不加边框或留白补边。场景里的长条物体、横向景物、竖向人物都不改变画布比例。\n场景内容：safe\n最终输出必须是正方形画布，宽高比1:1，保留主要主体的完整性。", request.Prompt)
+			} else {
+				assert.Equal(t, "输出画布要求：仅生成一张横向图片，整体画布宽高比严格为3:2，目标尺寸宽1536像素、高1024像素。将完整场景重新构图到横向画布中，不使用正方形或竖向画布，不加边框或留白补边。场景里的竖向人物、细长建筑不改变画布比例。\n场景内容：safe\n最终输出必须是横向画布，宽高比3:2，保留主要主体的完整性。", request.Prompt)
+			}
+			assert.Equal(t, testCase.aspect == "square", common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization))
+			request.Prompt = "safe"
+			body, err = common.Marshal(request)
+			require.NoError(t, err)
+			assert.JSONEq(t, fmt.Sprintf(`{"model":"gpt-image-2","prompt":"safe","n":1,"size":"%s","quality":"low","response_format":"b64_json","background":"opaque","output_format":"png","stream":false}`, testCase.size), string(body))
 		})
 	}
 }
@@ -63,7 +76,7 @@ func TestNormalizeImageStudioRequestRejectsInvalidAspectValues(t *testing.T) {
 		`{"prompt":"safe","aspect":"xiaohongshu"}`,
 		`{"prompt":"safe","aspect":"Square"}`,
 		`{"prompt":"safe","aspect":"wide"}`,
-		`{"prompt":"safe","aspect":"portrait"}`,
+		`{"prompt":"safe","aspect":"auto"}`,
 		`{"prompt":"safe","aspect":"custom"}`,
 	} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -71,6 +84,21 @@ func TestNormalizeImageStudioRequestRejectsInvalidAspectValues(t *testing.T) {
 		c.Request.Header.Set("Content-Type", gin.MIMEJSON)
 		require.Error(t, normalizeImageStudioRequest(c), body)
 	}
+}
+
+func TestNormalizeImageStudioPortraitPolicy(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/pg/images/generations", strings.NewReader(`{"prompt":"  safe  ","aspect":"portrait"}`))
+	c.Request.Header.Set("Content-Type", gin.MIMEJSON)
+	defer common.CleanupBodyStorage(c)
+	require.NoError(t, normalizeImageStudioRequest(c))
+	var request dto.ImageRequest
+	require.NoError(t, common.UnmarshalBodyReusable(c, &request))
+	assert.Equal(t, "输出画布要求：仅生成一张竖向图片，整体画布宽高比严格为2:3，目标尺寸宽1024像素、高1536像素。将完整场景重新构图到竖向画布中，不使用正方形或横向画布，不加边框或留白补边。场景里的横向景物、长条物体不改变画布比例。\n场景内容：safe\n最终输出必须是竖向画布，宽高比2:3，保留主要主体的完整性。", request.Prompt)
+	assert.Equal(t, "1024x1536", request.Size)
+	assert.Equal(t, "low", request.Quality)
+	assert.Equal(t, common.GetPointer(uint(1)), request.N)
+	assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization))
 }
 
 func TestNormalizeImageStudioRequestRejectsUnknownFields(t *testing.T) {
@@ -92,6 +120,8 @@ func TestNormalizeImageStudioRequestEnforcesUnicodeAndSpecificationBoundaries(t 
 		{name: "emoji 4000", body: fmt.Sprintf(`{"prompt":"%s","aspect":"landscape"}`, strings.Repeat("😀", 4000)), accepted: true},
 		{name: "emoji 4001", body: fmt.Sprintf(`{"prompt":"%s","aspect":"landscape"}`, strings.Repeat("😀", 4001))},
 		{name: "Chinese 4000", body: fmt.Sprintf(`{"prompt":"%s","aspect":"landscape"}`, strings.Repeat("山", 4000)), accepted: true},
+		{name: "square Chinese 4000", body: fmt.Sprintf(`{"prompt":"%s","aspect":"square"}`, strings.Repeat("山", 4000)), accepted: true},
+		{name: "square Chinese 4001", body: fmt.Sprintf(`{"prompt":"%s","aspect":"square"}`, strings.Repeat("山", 4001))},
 		{name: "combining 4000", body: fmt.Sprintf(`{"prompt":"%s","aspect":"landscape"}`, strings.Repeat("e\u0301", 2000)), accepted: true},
 	}
 	for _, field := range []string{

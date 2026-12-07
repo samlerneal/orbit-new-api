@@ -19,7 +19,7 @@ env:
 
 jobs:
   verify:
-    name: Verify wallet and payment changes
+    name: Verify application changes
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -44,6 +44,9 @@ jobs:
         with:
           bun-version: '1'
 
+      - name: Run image studio backend regressions
+        run: go test ./middleware ./controller ./relay/channel/openai -run 'ImageStudio|Square' -count=1
+
       - name: Install frontend dependencies
         working-directory: web
         run: bun install --frozen-lockfile
@@ -53,6 +56,10 @@ jobs:
         run: |
           bun run typecheck
           bun run format:check
+
+      - name: Run image studio frontend regressions
+        working-directory: web
+        run: bun run test:image-studio
 
       - name: Build frontend
         working-directory: web
