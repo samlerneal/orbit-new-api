@@ -25,6 +25,10 @@ const temporaryDirectory = await mkdtemp(
 
 const testEntries = [
   [
+    'studio-key',
+    'src/features/image-studio/components/__tests__/studio-key-dialog.test.tsx',
+  ],
+  [
     'workbench',
     'src/features/image-studio/components/__tests__/image-studio-workbench.test.tsx',
   ],

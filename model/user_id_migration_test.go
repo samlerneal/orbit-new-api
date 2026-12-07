@@ -27,7 +27,22 @@ func newO023CanonicalSchemaFixture(t *testing.T, name string) *gorm.DB {
 	DB = db
 	require.NoError(t, migrateDB())
 	DB = previousDB
+	// O-023/O-031 operate on an exact historical schema, not every future
+	// startup schema. Keep their rehearsal fixture at that frozen boundary.
+	require.NoError(t, db.Migrator().DropTable(&ImageStudioKey{}))
 	return db
+}
+
+func TestLegacyUserMigrationRejectsImageStudioBindingsWithoutMutation(t *testing.T) {
+	db := newO023CanonicalSchemaFixture(t, "o023-image-studio-bindings-rejected")
+	require.NoError(t, db.AutoMigrate(&ImageStudioKey{}))
+	binding := ImageStudioKey{UserID: 7, TokenID: 12, KeyHash: "test-fingerprint", KeyTail: "1234", Mode: "key", Revision: "saved"}
+	require.NoError(t, db.Create(&binding).Error)
+	require.ErrorIs(t, PrepareO023Schema(db), ErrUnknownUserReference)
+	require.ErrorIs(t, PrepareO031Schema(db), ErrUnknownUserReference)
+	var after ImageStudioKey
+	require.NoError(t, db.First(&after, "user_id = ?", binding.UserID).Error)
+	assert.Equal(t, binding, after)
 }
 
 func TestWaffoSnapshotColumnsRequirePrepareSchema(t *testing.T) {

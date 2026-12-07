@@ -109,7 +109,7 @@ func normalizeImageStudioRequest(c *gin.Context) error {
 		prompt = policy.promptPrefix + "\n场景内容：" + prompt + "\n" + policy.promptSuffix
 	}
 	fixedBody, err := common.Marshal(dto.ImageRequest{
-		Model:          "gpt-image-2",
+		Model:          service.ImageStudioModel,
 		Prompt:         prompt,
 		N:              common.GetPointer(uint(1)),
 		Size:           size,

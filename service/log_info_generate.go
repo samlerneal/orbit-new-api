@@ -93,6 +93,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	}
 
 	adminInfo := make(map[string]interface{})
+	if actor := common.GetContextKeyInt(ctx, constant.ContextKeyImageStudioActorID); actor > 0 {
+		adminInfo["image_studio_actor_id"] = actor
+	}
 	adminInfo["use_channel"] = ctx.GetStringSlice("use_channel")
 	isMultiKey := common.GetContextKeyBool(ctx, constant.ContextKeyChannelIsMultiKey)
 	if isMultiKey {

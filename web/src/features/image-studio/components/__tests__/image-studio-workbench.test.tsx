@@ -551,17 +551,14 @@ describe('image studio workbench', () => {
     }
   })
 
-  test('keeps one model dropdown and inert key and image-upload placeholders', () => {
+  test('keeps one model dropdown and disables key settings when not connected', () => {
     renderWorkbench()
     const select = container.querySelector(
       'select[aria-label="Model"]'
     ) as HTMLSelectElement
     assert.equal(select.options.length, 1)
     assert.equal(select.value, 'gpt-image-2')
-    for (const label of [
-      'Load API Key · Coming soon',
-      'Image to image · Coming soon',
-    ]) {
+    for (const label of ['API Key settings', 'Image to image · Coming soon']) {
       assert.equal(action(label).getAttribute('aria-disabled'), 'true')
       action(label).click()
     }

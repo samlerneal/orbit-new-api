@@ -5,6 +5,7 @@ import {
   decodePngDimensions,
   revokeImageObjectUrl,
 } from '../lib/image-generation'
+import { StudioFundingError } from '../lib/studio-funding'
 import {
   imageAspectMetadata,
   type GeneratedImage,
@@ -88,14 +89,18 @@ export function createImageGenerationLifecycle(
       }
       publishState({ status: 'success', imageUrl, error: null, generatedImage })
       currentSuccessHandler?.(generatedImage, prompt)
-    } catch {
+    } catch (cause) {
       if (controller !== activeController) return
+      let message = 'We could not generate that image. Please try again later.'
+      if (cause instanceof StudioFundingError) message = cause.message
+      if (activeController.signal.aborted) {
+        message =
+          'The request may still be processing. You can generate again when ready.'
+      }
       publishState({
         status: 'error',
         imageUrl: null,
-        error: activeController.signal.aborted
-          ? 'The request may still be processing. You can generate again when ready.'
-          : 'We could not generate that image. Please try again later.',
+        error: message,
       })
     } finally {
       if (controller === activeController) controller = null

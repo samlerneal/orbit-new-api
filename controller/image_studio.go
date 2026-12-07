@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -81,7 +82,12 @@ func ImageStudioErrorProjection() gin.HandlerFunc {
 			originalWriter.Header()[header] = values
 		}
 		originalWriter.Header().Set("Content-Type", gin.MIMEJSON)
-		c.JSON(statusCode, gin.H{"error": gin.H{"code": "IMAGE_STUDIO_GENERATION_FAILED", "message": "Image generation is unavailable. Please try again later."}})
+		code := "IMAGE_STUDIO_GENERATION_FAILED"
+		switch safeCode := c.GetString("image_studio_funding_error"); safeCode {
+		case service.StudioKeyInvalid, service.StudioKeyQuota, service.StudioKeyAccess, service.StudioKeyChanged, service.StudioKeyUnavailable, "IMAGE_STUDIO_SESSION_REQUIRED":
+			code = safeCode
+		}
+		c.JSON(statusCode, gin.H{"error": gin.H{"code": code, "message": "Image generation is unavailable. Please try again later."}})
 	}
 }
 
@@ -95,14 +101,16 @@ func ImageStudio(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "IMAGE_STUDIO_UNAVAILABLE", "message": "Image generation is unavailable. Please try again later."}})
 		return
 	}
-	userCache, err := model.GetUserCache(c.GetInt("id"))
-	if err != nil {
-		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "IMAGE_STUDIO_UNAVAILABLE", "message": "Image generation is unavailable. Please try again later."}})
-		return
+	if !common.GetContextKeyBool(c, constant.ContextKeyImageStudioUsesKey) {
+		userCache, err := model.GetUserCache(c.GetInt("id"))
+		if err != nil {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "IMAGE_STUDIO_UNAVAILABLE", "message": "Image generation is unavailable. Please try again later."}})
+			return
+		}
+		userCache.WriteContext(c)
+		temporaryToken := &model.Token{UserId: c.GetInt("id"), Name: "image-studio", Group: relayInfo.UsingGroup}
+		_ = middleware.SetupContextForToken(c, temporaryToken)
 	}
-	userCache.WriteContext(c)
-	temporaryToken := &model.Token{UserId: c.GetInt("id"), Name: "image-studio", Group: relayInfo.UsingGroup}
-	_ = middleware.SetupContextForToken(c, temporaryToken)
 
 	// Distribute selected the first channel from the server-owned request body.
 	// The existing retry guard treats this marker as a one-send endpoint.

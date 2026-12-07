@@ -273,6 +273,7 @@ func migrateDB() error {
 	err := DB.AutoMigrate(
 		&Channel{},
 		&Token{},
+		&ImageStudioKey{},
 		&User{},
 		&UserSession{},
 		&AuthFlow{},
@@ -350,6 +351,7 @@ func migrateDBFast() error {
 	}{
 		{&Channel{}, "Channel"},
 		{&Token{}, "Token"},
+		{&ImageStudioKey{}, "ImageStudioKey"},
 		{&User{}, "User"},
 		{&UserSession{}, "UserSession"},
 		{&AuthFlow{}, "AuthFlow"},

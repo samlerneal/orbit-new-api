@@ -61,6 +61,12 @@ export { ImageHistoryPanel } from './studio-history'
 interface ImageStudioWorkbenchProps {
   embedded?: boolean
   requestImage: ImageGenerationRequest
+  funding?: {
+    canGenerate: boolean
+    label: string
+    onOpen: () => void
+    dialog: (generating: boolean) => ReactNode
+  }
 }
 
 function useHistoryObjectUrls(history: ImageHistoryItem[]) {
@@ -189,7 +195,13 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     setCurrentImageOwnerId(null)
   }
   const startGeneration = () => {
-    if (!promptValid || isGenerating || !authReady || authOwnerId === null) {
+    if (
+      !promptValid ||
+      isGenerating ||
+      !authReady ||
+      authOwnerId === null ||
+      props.funding?.canGenerate === false
+    ) {
       return
     }
     generationOwnerRef.current = authOwnerId
@@ -251,9 +263,10 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
               onClick={startNew}
             />
             <StudioIconAction
-              label={t('Load API Key · Coming soon')}
+              label={t('API Key settings')}
               icon={Key01Icon}
-              unavailable
+              unavailable={isGenerating || !props.funding}
+              onClick={props.funding?.onOpen}
             />
           </div>
         </header>
@@ -374,6 +387,11 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
               aria-label={t('Image composer')}
               data-image-studio-composer
             >
+              {props.funding && (
+                <p className='text-muted-foreground mb-2 text-xs' role='status'>
+                  {props.funding.label}
+                </p>
+              )}
               {saveWarning && (
                 <p className='text-destructive mb-2 text-xs' role='status'>
                   {t('This image was not saved to history.')}
@@ -446,7 +464,10 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                     icon={ArrowUp01Icon}
                     variant='default'
                     unavailable={
-                      !promptValid || !authReady || authOwnerId === null
+                      !promptValid ||
+                      !authReady ||
+                      authOwnerId === null ||
+                      props.funding?.canGenerate === false
                     }
                     onClick={startGeneration}
                   />
@@ -456,6 +477,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
           </div>
         </div>
       </main>
+      {props.funding?.dialog(isGenerating)}
       {sizeOpen && (
         <StudioSizeDialog
           aspect={aspect}

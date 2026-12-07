@@ -506,7 +506,10 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 	}
 
 	if strings.HasPrefix(c.Request.URL.Path, "/pg") {
-		info.IsPlayground = true
+		// A delegated API Key must consume/refund its real token quota. Ordinary
+		// playground requests still use a synthetic token and skip token billing.
+		info.IsPlayground = !common.GetContextKeyBool(c, constant.ContextKeyImageStudioUsesKey)
+		info.ForcePreConsume = common.GetContextKeyBool(c, constant.ContextKeyImageStudioUsesKey)
 		info.RequestURLPath = strings.TrimPrefix(info.RequestURLPath, "/pg")
 		info.RequestURLPath = "/v1" + info.RequestURLPath
 	}
