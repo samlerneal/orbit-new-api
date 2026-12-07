@@ -53,6 +53,7 @@ export const STATIC_I18N_KEYS = [
   'Drawing task polling',
 
   // Pricing constants
+  'Self-hosted account pool for everyday Codex / API coding requests; cache writes follow the model price table.',
   'Name',
   'Price: Low to High',
   'Price: High to Low',

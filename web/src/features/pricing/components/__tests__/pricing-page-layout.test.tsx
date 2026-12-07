@@ -15,7 +15,7 @@ import type { PricingModel, PricingVendor } from '../../types'
 
 const VIEWPORT_WIDTHS = [1440, 1024, 390]
 const OWNER_GROUP_DESCRIPTION =
-  'GPTPro 低倍率自营号池，适合日常 Codex / API 编程请求；缓存写入按模型价格表展示'
+  'Self-hosted account pool for everyday Codex / API coding requests; cache writes follow the model price table.'
 
 let container: HTMLDivElement
 let root: Root
@@ -140,7 +140,7 @@ after(() => {
 })
 
 describe('public pricing page layout', () => {
-  test('shows per-image CNY prices beside the existing text catalog without token or official discounts', async () => {
+  test('shows one model and one per-image CNY price without aspect columns or channel descriptions', async () => {
     await renderLayout({
       models: [...validComparisonModels(), imageModel],
       usdExchangeRate: 7,
@@ -155,15 +155,21 @@ describe('public pricing page layout', () => {
       [...imageGroup.querySelectorAll('[data-site-price-value]')].map(
         (node) => node.textContent
       ),
-      ['¥0.03', '¥0.03', '¥0.03']
+      ['¥0.03']
     )
-    for (const size of ['1024 × 1024', '1536 × 1024', '1024 × 1536']) {
-      assert.ok(imageGroup.textContent?.includes(size))
-    }
+    assert.deepEqual(
+      [...imageGroup.querySelectorAll('th')].map((node) => node.textContent),
+      ['Model', 'Price']
+    )
+    assert.equal(imageGroup.querySelectorAll('tbody td').length, 2)
+    assert.doesNotMatch(
+      imageGroup.textContent ?? '',
+      /1024|1536|Square|Landscape|Portrait|Pro accounts|Site price|Official/
+    )
     assert.match(imageGroup.textContent ?? '', /per image/)
     assert.equal(imageGroup.querySelector('[data-official-price]'), null)
     assert.equal(imageGroup.querySelector('[data-pricing-savings-badge]'), null)
-    assert.match(
+    assert.doesNotMatch(
       container.querySelector('[data-pricing-block="product-group-navigation"]')
         ?.textContent ?? '',
       /Image generation/
@@ -174,6 +180,12 @@ describe('public pricing page layout', () => {
     await renderLayout({ models: [imageModel], usdExchangeRate: 7 })
     assert.doesNotMatch(container.textContent ?? '', /No models found/)
     assert.match(container.textContent ?? '', /OpenAI/)
+    assert.equal(
+      container.querySelector(
+        '[data-pricing-block="product-group-navigation"]'
+      ),
+      null
+    )
     await renderLayout({
       models: [
         { ...imageModel, model_price: 0.02, group_ratio: { default: 0.5 } },
@@ -184,7 +196,7 @@ describe('public pricing page layout', () => {
       [...container.querySelectorAll('[data-site-price-value]')].map(
         (node) => node.textContent
       ),
-      ['¥0.072', '¥0.072', '¥0.072']
+      ['¥0.072']
     )
   })
 
@@ -277,6 +289,11 @@ describe('public pricing page layout', () => {
     assert.doesNotMatch(container.textContent ?? '', /Anthropic/)
     assert.equal(
       container.querySelector('[data-pricing-group-heading]')?.textContent,
+      'Text chat'
+    )
+    assert.equal(
+      container.querySelector('[data-pricing-block="product-group-navigation"]')
+        ?.textContent,
       'GPT-Pro'
     )
     assert.equal(
@@ -398,7 +415,8 @@ describe('public pricing page layout', () => {
         'Image generation',
         'per image',
         'Per image',
-        'Pro accounts · Fixed price per generated image',
+        'Text chat',
+        OWNER_GROUP_DESCRIPTION,
         'Model pricing',
         'Text models billed by multiplier · Image models billed per image',
         'Site price',
@@ -409,6 +427,39 @@ describe('public pricing page layout', () => {
       ]) {
         assert.ok(locale.translation[key], `${filename}: missing ${key}`)
       }
+    }
+  })
+
+  test('renders the approved simplified copy when switching to Chinese', async () => {
+    try {
+      await i18n.changeLanguage('zhCN')
+      await renderLayout({
+        models: [...validComparisonModels(), imageModel],
+        usdExchangeRate: 7,
+      })
+      assert.equal(
+        container.querySelector('[data-pricing-group-heading]')?.textContent,
+        '文本对话'
+      )
+      assert.equal(
+        container.querySelector('[data-pricing-group-description]')
+          ?.textContent,
+        '自营号池，适合日常 Codex / API 编程请求；缓存写入按模型价格表展示'
+      )
+      const imageGroup = container.querySelector(
+        '[data-pricing-group="gpt-image"]'
+      )
+      assert.ok(imageGroup)
+      assert.deepEqual(
+        [...imageGroup.querySelectorAll('th')].map((node) => node.textContent),
+        ['模型', '价格']
+      )
+      assert.doesNotMatch(
+        imageGroup.textContent ?? '',
+        /专属|方图|横图|竖图|官方|本站价/
+      )
+    } finally {
+      await act(async () => i18n.changeLanguage('en'))
     }
   })
 

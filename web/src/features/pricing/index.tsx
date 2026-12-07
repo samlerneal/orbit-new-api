@@ -100,13 +100,11 @@ function SupplierNavigation({ suppliers }: { suppliers: PricingVendor[] }) {
 
 function ProductGroupNavigation({
   groups,
-  hasImagePricing,
 }: {
   groups: PublicComparisonGroup[]
-  hasImagePricing: boolean
 }) {
   const { t } = useTranslation()
-  if (groups.length === 0 && !hasImagePricing) return null
+  if (groups.length === 0) return null
 
   return (
     <nav
@@ -123,11 +121,6 @@ function ProductGroupNavigation({
           {group.displayName.split(' · ')[0]}
         </span>
       ))}
-      {hasImagePricing && (
-        <span className='border-primary text-foreground border-b-2 px-3 py-2 text-sm font-semibold'>
-          {t('Image generation')}
-        </span>
-      )}
     </nav>
   )
 }
@@ -177,10 +170,7 @@ export function PricingCatalogLayout(props: PricingCatalogLayoutProps) {
       </header>
 
       <SupplierNavigation suppliers={suppliers} />
-      <ProductGroupNavigation
-        groups={groups}
-        hasImagePricing={imagePrice !== null}
-      />
+      <ProductGroupNavigation groups={groups} />
 
       <main
         className='min-w-0'

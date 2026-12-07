@@ -58,7 +58,7 @@ export const PUBLIC_COMPARISON_CATALOG: PublicComparisonGroup[] = [
     groupId: 'gpt-pro',
     displayName: 'GPT-Pro',
     description:
-      'GPTPro 低倍率自营号池，适合日常 Codex / API 编程请求；缓存写入按模型价格表展示',
+      'Self-hosted account pool for everyday Codex / API coding requests; cache writes follow the model price table.',
     models: [
       {
         publicModelId: 'gpt-6.2-astra',

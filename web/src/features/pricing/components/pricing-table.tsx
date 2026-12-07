@@ -19,9 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { Copy } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Badge } from '@/components/ui/badge'
-import { studioAspects } from '@/features/image-studio/lib/studio-aspects'
-import { imageAspectMetadata } from '@/features/image-studio/types'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 
 import {
@@ -58,7 +55,7 @@ export function PublicComparisonModelCell({ model }: { model: PricingModel }) {
   }
 
   return (
-    <div className='min-w-48'>
+    <div className='min-w-0'>
       <div className='flex items-center gap-1'>
         <span className='truncate font-mono font-medium'>{modelName}</span>
         <button
@@ -76,12 +73,13 @@ export function PublicComparisonModelCell({ model }: { model: PricingModel }) {
 }
 
 function GroupDescription({ group }: { group: PublicComparisonGroup }) {
+  const { t } = useTranslation()
   return (
     <p
       className='text-muted-foreground text-xs sm:text-sm'
       data-pricing-group-description
     >
-      {group.description}
+      {t(group.description)}
     </p>
   )
 }
@@ -258,7 +256,7 @@ function PricingGroupTable(props: {
       <div className='space-y-1'>
         <div className='flex flex-wrap items-start justify-between gap-3'>
           <h2 className='text-lg font-semibold' data-pricing-group-heading>
-            {props.group.displayName}
+            {t('Text chat')}
           </h2>
           {props.comparisonVisible && (
             <span
@@ -381,15 +379,7 @@ function ImagePricingTable(props: {
   const openDetails = () => props.onModelClick?.(model.model_name)
   return (
     <section className='flex flex-col gap-3' data-pricing-group='gpt-image'>
-      <div className='flex flex-col gap-1'>
-        <div className='flex flex-wrap items-start justify-between gap-3'>
-          <h2 className='text-lg font-semibold'>{t('Image generation')}</h2>
-          <Badge variant='secondary'>{t('Per image')}</Badge>
-        </div>
-        <p className='text-muted-foreground text-xs sm:text-sm'>
-          {t('Pro accounts · Fixed price per generated image')}
-        </p>
-      </div>
+      <h2 className='text-lg font-semibold'>{t('Image generation')}</h2>
       <div
         role='region'
         tabIndex={0}
@@ -397,30 +387,15 @@ function ImagePricingTable(props: {
         className='focus-visible:ring-primary/40 overflow-x-auto rounded-xl border focus-visible:ring-2 focus-visible:outline-none'
         data-pricing-table-scroll
       >
-        <table className='w-full min-w-[900px] text-sm'>
+        <table className='w-full table-fixed text-sm'>
           <thead className='text-muted-foreground bg-muted/40 border-b text-left'>
             <tr>
-              <th
-                scope='col'
-                className='bg-muted/95 sticky left-0 z-20 w-52 min-w-52 p-3 sm:w-auto'
-              >
+              <th scope='col' className='w-1/2 p-3'>
                 {t('Model')}
               </th>
-              {studioAspects.map((aspect) => {
-                const dimensions = imageAspectMetadata[aspect.value]
-                return (
-                  <th
-                    key={aspect.value}
-                    scope='col'
-                    className='p-3 whitespace-nowrap'
-                  >
-                    <div>{t(aspect.label)}</div>
-                    <div className='text-xs font-normal'>
-                      {dimensions.width} × {dimensions.height}
-                    </div>
-                  </th>
-                )
-              })}
+              <th scope='col' className='p-3'>
+                {t('Price')}
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -441,30 +416,22 @@ function ImagePricingTable(props: {
                 openDetails()
               }}
             >
-              <td className='bg-background sticky left-0 z-10 p-3'>
+              <td className='p-3'>
                 <PublicComparisonModelCell model={model} />
               </td>
-              {studioAspects.map((aspect) => (
-                <td
-                  key={aspect.value}
-                  className='p-3 font-mono whitespace-nowrap'
-                >
-                  <div data-site-price>
-                    <span className='text-muted-foreground mr-1 font-sans text-[11px]'>
-                      {t('Site price')}
-                    </span>
-                    <span
-                      className='text-base font-bold text-amber-600 dark:text-amber-400'
-                      data-site-price-value
-                    >
-                      {price}
-                    </span>
-                    <span className='text-muted-foreground ml-1 font-sans text-xs'>
-                      {t('per image')}
-                    </span>
-                  </div>
-                </td>
-              ))}
+              <td className='p-3 font-mono whitespace-nowrap'>
+                <div data-site-price>
+                  <span
+                    className='text-base font-bold text-amber-600 dark:text-amber-400'
+                    data-site-price-value
+                  >
+                    {price}
+                  </span>
+                  <span className='text-muted-foreground ml-1 font-sans text-xs'>
+                    {t('per image')}
+                  </span>
+                </div>
+              </td>
             </tr>
           </tbody>
         </table>
