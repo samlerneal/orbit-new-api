@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,9 +66,13 @@ func TestImageStudioKeyRequiresDashboardLogin(t *testing.T) {
 			engine.POST("/pg/images/generations", ImageStudioErrorProjection(), middleware.ImageStudioFunding(), func(c *gin.Context) {
 				t.Fatal("unauthenticated or PAT-only caller reached image generation")
 			})
+			engine.POST("/pg/images/edits", ImageStudioErrorProjection(), middleware.ImageStudioFunding(), func(c *gin.Context) {
+				t.Fatal("unauthenticated or PAT-only caller reached image edit")
+			})
 			for _, request := range []*http.Request{
 				httptest.NewRequest(http.MethodGet, "/settings", nil),
 				httptest.NewRequest(http.MethodPost, "/pg/images/generations", nil),
+				httptest.NewRequest(http.MethodPost, "/pg/images/edits", nil),
 			} {
 				recorder := httptest.NewRecorder()
 				engine.ServeHTTP(recorder, request)
@@ -182,8 +187,15 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 		aspect        string
 		width, height int
 		failure       string
-	}{{"square", 1024, 1024, ""}, {"landscape", 1536, 1024, ""}, {"portrait", 1024, 1536, ""}, {"square", 1024, 1024, "upstream"}, {"square", 1024, 1024, "payer balance"}, {"square", 1024, 1024, "token quota"}} {
-		t.Run(tc.aspect+tc.failure, func(t *testing.T) {
+		edit          bool
+	}{
+		{"square", 1024, 1024, "", false}, {"landscape", 1536, 1024, "", false}, {"portrait", 1024, 1536, "", false},
+		{"square", 1024, 1024, "upstream", false}, {"square", 1024, 1024, "payer balance", false}, {"square", 1024, 1024, "token quota", false},
+		{"square", 1024, 1024, "", true}, {"landscape", 1536, 1024, "", true}, {"portrait", 1024, 1536, "", true},
+		{"square", 1024, 1024, "upstream", true}, {"square", 1024, 1024, "payer balance", true}, {"square", 1024, 1024, "token quota", true},
+		{"square", 1024, 1024, "invalid reference", true},
+	} {
+		t.Run(fmt.Sprintf("%s-%s-edit=%t", tc.aspect, tc.failure, tc.edit), func(t *testing.T) {
 			db, token, binding := setupStudioKey(t)
 			initialPayer, initialToken := 20000, 15000
 			if tc.failure == "payer balance" {
@@ -206,6 +218,9 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 				require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(string(oldGroups)))
 			})
 			common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, common.QuotaPerUnit = false, false, true, 500000
+			t.Cleanup(func() {
+				require.Eventually(t, func() bool { return gopool.WorkerCount() == 0 }, 3*time.Second, time.Millisecond)
+			})
 			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-image-2":0.01}`))
 			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
 			var encoded bytes.Buffer
@@ -213,10 +228,20 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 			var sends atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				sends.Add(1)
-				var request dto.ImageRequest
-				if assert.NoError(t, common.DecodeJson(r.Body, &request)) {
-					assert.Equal(t, "orbit-image-pro/gpt-image-2", request.Model)
-					assert.Equal(t, fmt.Sprintf("%dx%d", tc.width, tc.height), request.Size)
+				if tc.edit {
+					assert.Equal(t, "/v1/images/edits", r.URL.Path)
+					if assert.NoError(t, r.ParseMultipartForm(1024*1024)) {
+						defer r.MultipartForm.RemoveAll()
+						assert.Equal(t, "orbit-image-pro/gpt-image-2", r.PostForm.Get("model"))
+						assert.Equal(t, fmt.Sprintf("%dx%d", tc.width, tc.height), r.PostForm.Get("size"))
+						assert.Len(t, r.MultipartForm.File["image"], 1)
+					}
+				} else {
+					var request dto.ImageRequest
+					if assert.NoError(t, common.DecodeJson(r.Body, &request)) {
+						assert.Equal(t, "orbit-image-pro/gpt-image-2", request.Model)
+						assert.Equal(t, fmt.Sprintf("%dx%d", tc.width, tc.height), request.Size)
+					}
 				}
 				w.Header().Set("Content-Type", "application/json")
 				if tc.failure == "upstream" {
@@ -232,9 +257,20 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 			require.NoError(t, db.Create(channel).Error)
 			require.NoError(t, db.Create(&model.Ability{Group: "default", Model: service.ImageStudioModel, ChannelId: channel.Id, Enabled: true}).Error)
 			engine := gin.New()
-			engine.POST("/pg/images/generations", func(c *gin.Context) { c.Set("id", 102); c.Set(common.RequestIdKey, "delegated-"+tc.aspect) }, ImageStudioErrorProjection(), middleware.ImageStudioFunding(), middleware.Distribute(), ImageStudio)
+			path := "/pg/images/generations"
+			if tc.edit {
+				path = "/pg/images/edits"
+			}
+			engine.POST(path, func(c *gin.Context) { c.Set("id", 102); c.Set(common.RequestIdKey, "delegated-"+tc.aspect) }, ImageStudioErrorProjection(), middleware.ImageStudioFunding(), middleware.Distribute(), ImageStudio)
 			request := httptest.NewRequest(http.MethodPost, "/pg/images/generations", strings.NewReader(fmt.Sprintf(`{"prompt":"test scene","aspect":"%s"}`, tc.aspect)))
 			request.Header.Set("Content-Type", gin.MIMEJSON)
+			if tc.edit {
+				reference := encoded.Bytes()
+				if tc.failure == "invalid reference" {
+					reference = []byte("invalid-image")
+				}
+				request = studioEditTestRequest(t, tc.aspect, reference)
+			}
 			request.Header.Set("X-Image-Studio-Funding-Revision", binding.Revision)
 			recorder := httptest.NewRecorder()
 			engine.ServeHTTP(recorder, request)
@@ -245,6 +281,9 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 					wantStatus = 429
 				} else {
 					wantCalls = 0
+					if tc.failure == "invalid reference" {
+						wantStatus = 400
+					}
 				}
 			}
 			require.Equal(t, wantStatus, recorder.Code, recorder.Body.String())

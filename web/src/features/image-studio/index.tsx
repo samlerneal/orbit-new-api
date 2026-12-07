@@ -44,7 +44,7 @@ export function ImageStudio(props: ImageStudioProps) {
   return (
     <ImageStudioWorkbench
       embedded={props.embedded}
-      requestImage={(prompt, aspect, signal) => {
+      requestImage={(prompt, aspect, signal, reference) => {
         if (
           !usable ||
           !funding ||
@@ -55,7 +55,13 @@ export function ImageStudio(props: ImageStudioProps) {
             new StudioFundingError(studioFundingMessage(''))
           )
         }
-        return generateImage(prompt, aspect, signal, funding.revision)
+        return generateImage(
+          prompt,
+          aspect,
+          signal,
+          funding.revision,
+          reference
+        )
       }}
       funding={{
         canGenerate: usable && !settings.loading && !open,

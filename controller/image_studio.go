@@ -83,6 +83,9 @@ func ImageStudioErrorProjection() gin.HandlerFunc {
 		}
 		originalWriter.Header().Set("Content-Type", gin.MIMEJSON)
 		code := "IMAGE_STUDIO_GENERATION_FAILED"
+		if c.GetString("image_studio_input_error") == "IMAGE_STUDIO_REFERENCE_INVALID" {
+			code = "IMAGE_STUDIO_REFERENCE_INVALID"
+		}
 		switch safeCode := c.GetString("image_studio_funding_error"); safeCode {
 		case service.StudioKeyInvalid, service.StudioKeyQuota, service.StudioKeyAccess, service.StudioKeyChanged, service.StudioKeyUnavailable, "IMAGE_STUDIO_SESSION_REQUIRED":
 			code = safeCode

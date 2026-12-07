@@ -205,7 +205,7 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	defer service.CloseResponseBodyGracefully(resp)
 
 	var reader io.Reader = resp.Body
-	isImageStudio := c.Request.URL.Path == "/pg/images/generations"
+	isImageStudio := c.Request.URL.Path == "/pg/images/generations" || c.Request.URL.Path == "/pg/images/edits"
 	if isImageStudio {
 		reader = io.LimitReader(reader, imageStudioMaxResponseBytes+1)
 	}

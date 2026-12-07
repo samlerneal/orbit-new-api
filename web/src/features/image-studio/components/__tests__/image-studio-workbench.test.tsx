@@ -62,14 +62,23 @@ let ImageStudioWorkbench: typeof import('../image-studio-workbench').ImageStudio
 
 let container: HTMLDivElement
 let root: Root
-let requests: Array<{ aspect: string; prompt: string; signal: AbortSignal }> =
-  []
+let requests: Array<{
+  aspect: string
+  prompt: string
+  signal: AbortSignal
+  reference?: File
+}> = []
 const nodeEnvironmentKey = ['NODE', 'ENV'].join('_')
 const originalNodeEnvironment = process.env[nodeEnvironmentKey]
 const originalCreateImageBitmap = globalThis.createImageBitmap
 
-const pendingRequest: ImageGenerationRequest = (prompt, aspect, signal) => {
-  requests.push({ prompt, aspect, signal })
+const pendingRequest: ImageGenerationRequest = (
+  prompt,
+  aspect,
+  signal,
+  reference
+) => {
+  requests.push({ prompt, aspect, signal, reference })
   return new Promise(() => undefined)
 }
 
@@ -218,6 +227,162 @@ after(() => {
 })
 
 describe('image studio workbench', () => {
+  test('previews one reference locally and sends it only after generate, then removes it for text generation', async () => {
+    await act(async () => renderWorkbench())
+    const file = new File(
+      [Buffer.from(squarePngBase64, 'base64')],
+      'example.png',
+      { type: 'image/png' }
+    )
+    const input = container.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement
+    Object.defineProperty(input, 'files', {
+      configurable: true,
+      value: [file],
+    })
+    await act(async () =>
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    )
+    assert.ok(container.querySelector('img[alt="Reference image"]'))
+    assert.equal(requests.length, 0)
+    await act(async () => setTextareaValue('Change the color'))
+    await act(async () => action('Generate image').click())
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].reference, file)
+    assert.equal(action('Add image').getAttribute('aria-disabled'), 'true')
+    assert.equal(action('Remove image').getAttribute('aria-disabled'), 'true')
+    await act(async () => action('Stop waiting').click())
+    await act(async () => action('Remove image').click())
+    assert.equal(container.querySelector('img[alt="Reference image"]'), null)
+    await act(async () => action('Generate image').click())
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].reference, undefined)
+  })
+
+  test('rejects multiple, oversized and corrupt reference files without a generation request', async () => {
+    await act(async () => renderWorkbench())
+    const png = new File(
+      [Buffer.from(squarePngBase64, 'base64')],
+      'valid.png',
+      { type: 'image/png' }
+    )
+    for (const files of [
+      [png, png],
+      [new File(['bad'], 'bad.png', { type: 'image/png' })],
+      [
+        new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'large.png', {
+          type: 'image/png',
+        }),
+      ],
+    ]) {
+      const input = container.querySelector(
+        'input[type="file"]'
+      ) as HTMLInputElement
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        value: files,
+      })
+      await act(async () =>
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      )
+      assert.ok(container.querySelector('[role="alert"]'))
+      assert.equal(container.querySelector('img[alt="Reference image"]'), null)
+      assert.equal(
+        action('Generate image').getAttribute('aria-disabled'),
+        'true'
+      )
+      assert.equal(requests.length, 0)
+    }
+    await act(async () => action('Remove image').click())
+    assert.equal(container.querySelector('[role="alert"]'), null)
+  })
+
+  test('clears the reference when starting new or switching the signed-in account', async () => {
+    await act(async () => renderWorkbench())
+    const file = new File(
+      [Buffer.from(squarePngBase64, 'base64')],
+      'private.png',
+      { type: 'image/png' }
+    )
+    for (const change of ['new', 'owner']) {
+      const input = container.querySelector(
+        'input[type="file"]'
+      ) as HTMLInputElement
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        value: [file],
+      })
+      await act(async () =>
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      )
+      assert.ok(container.querySelector('img[alt="Reference image"]'))
+      await act(async () => {
+        if (change === 'new') action('New creation').click()
+        else {
+          useAuthStore
+            .getState()
+            .auth.setUser({ id: 48, role: 1, username: 'other' })
+        }
+      })
+      assert.equal(container.querySelector('img[alt="Reference image"]'), null)
+      assert.equal(requests.length, 0)
+    }
+  })
+  test('discards a pending reference decode after a new creation or account switch', async () => {
+    await act(async () => renderWorkbench())
+    const decode = globalThis.createImageBitmap
+    try {
+      for (const change of ['new', 'owner']) {
+        const pending = deferred<ImageBitmap>()
+        globalThis.createImageBitmap = () => pending.promise
+        const file = new File(['pending-image'], 'private.png', {
+          type: 'image/png',
+        })
+        const input = container.querySelector(
+          'input[type="file"]'
+        ) as HTMLInputElement
+        Object.defineProperty(input, 'files', {
+          configurable: true,
+          value: [file],
+        })
+        await act(async () => {
+          input.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+        assert.equal(
+          action('Generate image').getAttribute('aria-disabled'),
+          'true'
+        )
+        await act(async () => {
+          if (change === 'new') action('New creation').click()
+          else {
+            useAuthStore
+              .getState()
+              .auth.setUser({ id: 48, role: 1, username: 'other' })
+          }
+        })
+        let closed = false
+        await act(async () => {
+          pending.resolve({
+            width: 512,
+            height: 512,
+            close() {
+              closed = true
+            },
+          } as ImageBitmap)
+        })
+        assert.equal(closed, true)
+        assert.equal(
+          container.querySelector('img[alt="Reference image"]'),
+          null
+        )
+        assert.equal(requests.length, 0)
+      }
+    } finally {
+      globalThis.createImageBitmap = decode
+    }
+  })
+
   test('keeps composer labels visually hidden while preserving the prompt name and counter', async () => {
     for (const label of [
       'Current billing: My account',
@@ -589,11 +754,12 @@ describe('image studio workbench', () => {
     ) as HTMLSelectElement
     assert.equal(select.options.length, 1)
     assert.equal(select.value, 'gpt-image-2')
-    for (const label of ['API Key settings', 'Image to image · Coming soon']) {
+    for (const label of ['API Key settings']) {
       assert.equal(action(label).getAttribute('aria-disabled'), 'true')
       action(label).click()
     }
-    assert.equal(container.querySelector('input'), null)
+    assert.notEqual(action('Add image').getAttribute('aria-disabled'), 'true')
+    assert.ok(container.querySelector('input[type="file"]'))
     assert.equal(requests.length, 0)
   })
 
@@ -602,7 +768,7 @@ describe('image studio workbench', () => {
     renderWorkbench()
     assert.equal(container.querySelector('h1')?.textContent, '生图工作室')
     assert.ok(action('新建'))
-    assert.ok(action('图生图即将上线'))
+    assert.ok(action('添加图片'))
     assert.ok(container.querySelector('label')?.textContent?.includes('提示词'))
     await i18n.changeLanguage('en')
   })

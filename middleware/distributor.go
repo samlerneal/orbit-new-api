@@ -91,34 +91,18 @@ func normalizeImageStudioRequest(c *gin.Context) error {
 		return errors.New("invalid image studio request")
 	}
 	aspect, isString := rawAspect.(string)
-	policy, isKnown := imageStudioAspectPolicies[aspect]
-	if !isString || !isKnown || !policy.enabled || policy.size == "" {
+	if !isString {
 		return errors.New("invalid image studio request")
 	}
-	size := policy.size
 	var request imageStudioRequest
 	if err := common.UnmarshalBodyReusable(c, &request); err != nil {
 		return errors.New("invalid image studio request")
 	}
-	prompt := strings.TrimSpace(request.Prompt)
-	if prompt == "" || utf8.RuneCountInString(prompt) > imageStudioPromptLimit {
-		return errors.New("invalid image studio prompt")
+	specification, err := imageStudioSpecification(c, request.Prompt, aspect)
+	if err != nil {
+		return err
 	}
-	if policy.promptPrefix != "" {
-		// Preserve the evaluated wording independently for each aspect policy.
-		prompt = policy.promptPrefix + "\n场景内容：" + prompt + "\n" + policy.promptSuffix
-	}
-	fixedBody, err := common.Marshal(dto.ImageRequest{
-		Model:          service.ImageStudioModel,
-		Prompt:         prompt,
-		N:              common.GetPointer(uint(1)),
-		Size:           size,
-		Quality:        "low",
-		ResponseFormat: "b64_json",
-		OutputFormat:   []byte(`"png"`),
-		Background:     []byte(`"opaque"`),
-		Stream:         common.GetPointer(false),
-	})
+	fixedBody, err := common.Marshal(specification)
 	if err != nil {
 		return errors.New("image studio unavailable")
 	}
@@ -126,13 +110,52 @@ func normalizeImageStudioRequest(c *gin.Context) error {
 	c.Request.Body = io.NopCloser(bytes.NewReader(fixedBody))
 	c.Request.ContentLength = int64(len(fixedBody))
 	c.Request.Header.Set("Content-Type", gin.MIMEJSON)
-	c.Set(imageStudioExpectedSizeContextKey, size)
-	common.SetContextKey(c, constant.ContextKeyImageStudioSquareNormalization, aspect == "square")
 	return nil
+}
+
+// Both studio endpoints own the model, price-affecting fields and aspect policy.
+func imageStudioSpecification(c *gin.Context, prompt, aspect string) (dto.ImageRequest, error) {
+	policy, known := imageStudioAspectPolicies[aspect]
+	if !known || !policy.enabled || policy.size == "" {
+		return dto.ImageRequest{}, errors.New("invalid image studio request")
+	}
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" || utf8.RuneCountInString(prompt) > imageStudioPromptLimit {
+		return dto.ImageRequest{}, errors.New("invalid image studio prompt")
+	}
+	if policy.promptPrefix != "" {
+		// Preserve the evaluated wording independently for each aspect policy.
+		prompt = policy.promptPrefix + "\n场景内容：" + prompt + "\n" + policy.promptSuffix
+	}
+	c.Set(imageStudioExpectedSizeContextKey, policy.size)
+	common.SetContextKey(c, constant.ContextKeyImageStudioSquareNormalization, aspect == "square")
+	return dto.ImageRequest{
+		Model:          service.ImageStudioModel,
+		Prompt:         prompt,
+		N:              common.GetPointer(uint(1)),
+		Size:           policy.size,
+		Quality:        "low",
+		ResponseFormat: "b64_json",
+		OutputFormat:   []byte(`"png"`),
+		Background:     []byte(`"opaque"`),
+		Stream:         common.GetPointer(false),
+	}, nil
 }
 
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		if c.Request.URL.Path == "/pg/images/edits" {
+			defer func() {
+				if c.Request.MultipartForm != nil {
+					_ = c.Request.MultipartForm.RemoveAll()
+				}
+			}()
+			if err := normalizeImageStudioEdit(c); err != nil {
+				c.Set("image_studio_input_error", "IMAGE_STUDIO_REFERENCE_INVALID")
+				abortWithOpenAiMessage(c, http.StatusBadRequest, "Invalid reference image", types.ErrorCode("IMAGE_STUDIO_REFERENCE_INVALID"))
+				return
+			}
+		}
 		if strings.HasPrefix(c.Request.URL.Path, "/pg/images/generations") {
 			if err := normalizeImageStudioRequest(c); err != nil {
 				abortWithOpenAiMessage(c, http.StatusBadRequest, "Invalid image generation request", types.ErrorCode("IMAGE_STUDIO_INVALID_REQUEST"))
@@ -472,7 +495,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			modelRequest.Model = c.Param("model")
 		}
 	}
-	if strings.HasPrefix(c.Request.URL.Path, "/pg/images/generations") {
+	if strings.HasPrefix(c.Request.URL.Path, "/pg/images/generations") || c.Request.URL.Path == "/pg/images/edits" {
 		// This endpoint owns its fixed request contract. Never infer the model
 		// from untrusted client input before the controller has normalized it.
 		modelRequest.Model = "gpt-image-2"

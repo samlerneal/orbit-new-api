@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -133,12 +135,17 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 	for _, tc := range []struct {
 		name, aspect, size    string
 		width, height, status int
+		edit                  bool
 	}{
-		{"downsampled square", "square", "1024x1024", 1254, 1254, http.StatusOK},
-		{"exact square", "square", "1024x1024", 1024, 1024, http.StatusOK},
-		{"non-square rejected", "square", "1024x1024", 1536, 1024, http.StatusInternalServerError},
-		{"exact landscape", "landscape", "1536x1024", 1536, 1024, http.StatusOK},
-		{"exact portrait", "portrait", "1024x1536", 1024, 1536, http.StatusOK},
+		{"downsampled square", "square", "1024x1024", 1254, 1254, http.StatusOK, false},
+		{"exact square", "square", "1024x1024", 1024, 1024, http.StatusOK, false},
+		{"non-square rejected", "square", "1024x1024", 1536, 1024, http.StatusInternalServerError, false},
+		{"exact landscape", "landscape", "1536x1024", 1536, 1024, http.StatusOK, false},
+		{"exact portrait", "portrait", "1024x1536", 1024, 1536, http.StatusOK, false},
+		{"edit square", "square", "1024x1024", 1254, 1254, http.StatusOK, true},
+		{"edit landscape", "landscape", "1536x1024", 1536, 1024, http.StatusOK, true},
+		{"edit portrait", "portrait", "1024x1536", 1024, 1536, http.StatusOK, true},
+		{"edit mismatched dimensions", "square", "1024x1024", 1536, 1024, http.StatusInternalServerError, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupModelListControllerTestDB(t)
@@ -155,6 +162,11 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 				require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(string(oldGroups)))
 			})
 			common.RetryTimes, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.ErrorLogEnabled, common.QuotaPerUnit = 2, false, false, true, false, 500000
+			// A committed refund can precede the worker's cache update. Drain the
+			// worker before restoring globals or replacing the next test database.
+			t.Cleanup(func() {
+				require.Eventually(t, func() bool { return gopool.WorkerCount() == 0 }, 3*time.Second, time.Millisecond)
+			})
 			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-image-2":0.01}`))
 			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
 
@@ -166,16 +178,38 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 			require.NoError(t, png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, tc.width, tc.height))))
 			response := fmt.Sprintf(`{"size":"%dx%d","data":[{"b64_json":"%s"}],"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}`, tc.width, tc.height, base64.StdEncoding.EncodeToString(encoded.Bytes()))
 			var sends atomic.Int32
+			path := "/pg/images/generations"
+			if tc.edit {
+				path = "/pg/images/edits"
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				sends.Add(1)
-				assert.Equal(t, "/v1/images/generations", request.URL.Path)
-				var body dto.ImageRequest
-				if assert.NoError(t, common.DecodeJson(request.Body, &body)) {
-					assert.Equal(t, "orbit-image-pro/gpt-image-2", body.Model)
-					assert.Equal(t, tc.size, body.Size)
-					assert.Equal(t, "low", body.Quality)
-					assert.Equal(t, common.GetPointer(uint(1)), body.N)
-					assert.Contains(t, body.Prompt, "\n场景内容：safe scene\n")
+				if tc.edit {
+					assert.Equal(t, "/v1/images/edits", request.URL.Path)
+					if assert.NoError(t, request.ParseMultipartForm(1024*1024)) {
+						defer request.MultipartForm.RemoveAll()
+						assert.Equal(t, "orbit-image-pro/gpt-image-2", request.PostForm.Get("model"))
+						assert.Equal(t, tc.size, request.PostForm.Get("size"))
+						assert.Equal(t, "1", request.PostForm.Get("n"))
+						assert.Equal(t, "low", request.PostForm.Get("quality"))
+						file, _, err := request.FormFile("image")
+						if assert.NoError(t, err) {
+							defer file.Close()
+							actual, err := io.ReadAll(file)
+							assert.NoError(t, err)
+							assert.Equal(t, encoded.Bytes(), actual)
+						}
+					}
+				} else {
+					assert.Equal(t, "/v1/images/generations", request.URL.Path)
+					var body dto.ImageRequest
+					if assert.NoError(t, common.DecodeJson(request.Body, &body)) {
+						assert.Equal(t, "orbit-image-pro/gpt-image-2", body.Model)
+						assert.Equal(t, tc.size, body.Size)
+						assert.Equal(t, "low", body.Quality)
+						assert.Equal(t, common.GetPointer(uint(1)), body.N)
+						assert.Contains(t, body.Prompt, "\n场景内容：safe scene\n")
+					}
 				}
 				// Prove that the wallet was pre-debited before the upstream response.
 				var user model.User
@@ -192,7 +226,7 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 			require.NoError(t, db.Create(channel).Error)
 			require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "gpt-image-2", ChannelId: channel.Id, Enabled: true}).Error)
 			engine := gin.New()
-			engine.POST("/pg/images/generations", func(c *gin.Context) {
+			engine.POST(path, func(c *gin.Context) {
 				c.Set("id", userID)
 				c.Set(common.RequestIdKey, "square-"+tc.name)
 				common.SetContextKey(c, constant.ContextKeyTokenGroup, "default")
@@ -200,6 +234,9 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 			}, ImageStudioErrorProjection(), middleware.Distribute(), ImageStudio)
 			request := httptest.NewRequest(http.MethodPost, "/pg/images/generations", bytes.NewBufferString(fmt.Sprintf(`{"prompt":"safe scene","aspect":"%s"}`, tc.aspect)))
 			request.Header.Set("Content-Type", gin.MIMEJSON)
+			if tc.edit {
+				request = studioEditTestRequest(t, tc.aspect, encoded.Bytes())
+			}
 			recorder := httptest.NewRecorder()
 			engine.ServeHTTP(recorder, request)
 			require.Equal(t, tc.status, recorder.Code, recorder.Body.String())
@@ -244,4 +281,20 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 			}
 		})
 	}
+}
+
+func studioEditTestRequest(t *testing.T, aspect string, reference []byte) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	require.NoError(t, writer.WriteField("prompt", "safe scene"))
+	require.NoError(t, writer.WriteField("aspect", aspect))
+	part, err := writer.CreateFormFile("image", "reference.png")
+	require.NoError(t, err)
+	_, err = part.Write(reference)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	request := httptest.NewRequest(http.MethodPost, "/pg/images/edits", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	return request
 }

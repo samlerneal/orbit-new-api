@@ -66,6 +66,7 @@ func SetRelayRouter(router *gin.Engine) {
 	{
 		playgroundRouter.POST("/chat/completions", middleware.Distribute(), controller.Playground)
 		playgroundRouter.POST("/images/generations", controller.ImageStudioErrorProjection(), middleware.ImageStudioFunding(), middleware.ModelRequestRateLimit(), middleware.Distribute(), controller.ImageStudio)
+		playgroundRouter.POST("/images/edits", controller.ImageStudioErrorProjection(), middleware.ImageStudioFunding(), middleware.ModelRequestRateLimit(), middleware.Distribute(), controller.ImageStudio)
 	}
 	relayV1Router := router.Group("/v1")
 	relayV1Router.Use(middleware.RouteTag("relay"))

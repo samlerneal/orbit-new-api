@@ -49,6 +49,7 @@ import {
   type ImageGenerationRequest,
 } from '../hooks/use-image-generation'
 import { useImageHistory } from '../hooks/use-image-history'
+import { useReferenceImage } from '../hooks/use-reference-image'
 import type { ImageHistoryItem } from '../lib/image-history'
 import { studioAspects } from '../lib/studio-aspects'
 import type { ImageAspect } from '../types'
@@ -110,6 +111,8 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   const authReady = useAuthStore(
     (state) => state.auth.bootstrapState === 'complete'
   )
+  const attachmentInput = useRef<HTMLInputElement>(null)
+  const referenceImage = useReferenceImage(authReady ? authOwnerId : null)
   const generationOwnerRef = useRef<number | null>(null)
   const invalidateCurrentImageRef = useRef<() => void>(() => undefined)
   const [currentImageOwnerId, setCurrentImageOwnerId] = useState<number | null>(
@@ -190,6 +193,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     setSelectedHistoryId(null)
     setGalleryOpen(false)
     setPrompt('')
+    referenceImage.clear()
     setSubmittedPrompt('')
     invalidateCurrentImage()
     setCurrentImageOwnerId(null)
@@ -197,6 +201,8 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   const startGeneration = () => {
     if (
       !promptValid ||
+      referenceImage.pending ||
+      !!referenceImage.error ||
       isGenerating ||
       !authReady ||
       authOwnerId === null ||
@@ -209,7 +215,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     setSelectedHistoryId(null)
     setGalleryOpen(false)
     setSubmittedPrompt(prompt)
-    void generate(prompt, aspect)
+    void generate(prompt, aspect, referenceImage.reference?.file)
   }
   const historyProps = {
     history,
@@ -325,6 +331,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                           label={t('Reuse prompt and settings')}
                           icon={Refresh01Icon}
                           onClick={() => {
+                            referenceImage.clear()
                             setPrompt(displayedPrompt)
                             setAspect(metadata.aspect)
                           }}
@@ -392,6 +399,33 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                   {t('This image was not saved to history.')}
                 </p>
               )}
+              {(referenceImage.reference || referenceImage.error) && (
+                <div className='mb-2 flex items-center gap-3'>
+                  {referenceImage.reference && (
+                    <img
+                      src={referenceImage.reference.url}
+                      alt={t('Reference image')}
+                      className='bg-muted size-20 rounded-lg border object-contain'
+                    />
+                  )}
+                  <StudioIconAction
+                    label={t('Remove image')}
+                    icon={Delete02Icon}
+                    unavailable={isGenerating}
+                    onClick={referenceImage.clear}
+                  />
+                </div>
+              )}
+              {referenceImage.pending && (
+                <p role='status' className='text-muted-foreground mb-2 text-xs'>
+                  {t('Checking image…')}
+                </p>
+              )}
+              {referenceImage.error && (
+                <p role='alert' className='text-destructive mb-2 text-xs'>
+                  {t(referenceImage.error)}
+                </p>
+              )}
               <div className='text-muted-foreground mb-2 flex items-center justify-end gap-2 text-xs'>
                 <label htmlFor={promptId} className='sr-only'>
                   {t('Image prompt')}
@@ -406,7 +440,11 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                 onChange={(event) => setPrompt(event.target.value)}
                 rows={3}
                 className='placeholder:text-muted-foreground max-h-40 min-h-16 w-full resize-y bg-transparent text-base outline-offset-2 sm:text-sm'
-                placeholder={t('Describe a scene, subject, style, or mood')}
+                placeholder={
+                  referenceImage.reference
+                    ? t('Describe how you want to change this image')
+                    : t('Describe a scene, subject, style, or mood')
+                }
                 aria-invalid={promptLength > 4000}
                 aria-describedby={
                   promptLength > 4000 ? promptErrorId : undefined
@@ -443,10 +481,28 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                   <span>{ratio}</span>
                 </Button>
                 <span className='ml-auto inline-flex'>
+                  <input
+                    ref={attachmentInput}
+                    type='file'
+                    accept='image/png,image/jpeg,image/webp'
+                    aria-label={t('Reference image file')}
+                    hidden
+                    disabled={isGenerating}
+                    onChange={(event) => {
+                      const files = [...(event.target.files ?? [])]
+                      event.target.value = ''
+                      if (files.length && !isGenerating) {
+                        void referenceImage.select(files)
+                      }
+                    }}
+                  />
                   <StudioIconAction
-                    label={t('Image to image · Coming soon')}
+                    label={t('Add image')}
                     icon={Attachment01Icon}
-                    unavailable
+                    unavailable={
+                      isGenerating || !authReady || authOwnerId === null
+                    }
+                    onClick={() => attachmentInput.current?.click()}
                   />
                 </span>
                 {isGenerating ? (
@@ -462,6 +518,8 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                     variant='default'
                     unavailable={
                       !promptValid ||
+                      referenceImage.pending ||
+                      !!referenceImage.error ||
                       !authReady ||
                       authOwnerId === null ||
                       props.funding?.canGenerate === false

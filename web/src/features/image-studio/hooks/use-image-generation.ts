@@ -13,6 +13,7 @@ import {
   type ImageGenerationResponse,
   type ImageGenerationState,
 } from '../types'
+import { ReferenceImageError } from './use-reference-image'
 
 const initialState: ImageGenerationState = {
   status: 'idle',
@@ -23,7 +24,8 @@ const initialState: ImageGenerationState = {
 export type ImageGenerationRequest = (
   prompt: string,
   aspect: ImageAspect,
-  signal: AbortSignal
+  signal: AbortSignal,
+  reference?: File
 ) => Promise<ImageGenerationResponse>
 
 export type ImageGenerationSuccessHandler = (
@@ -52,7 +54,11 @@ export function createImageGenerationLifecycle(
     imageUrl = null
   }
 
-  const generate = async (prompt: string, aspect: ImageAspect) => {
+  const generate = async (
+    prompt: string,
+    aspect: ImageAspect,
+    reference?: File
+  ) => {
     if (controller) return
     clearImage()
     const activeController = new AbortController()
@@ -62,7 +68,8 @@ export function createImageGenerationLifecycle(
       const response = await currentRequest(
         prompt,
         aspect,
-        activeController.signal
+        activeController.signal,
+        reference
       )
       if (controller !== activeController) return
       const blob = createImageBlob(response.data?.[0]?.b64_json || '')
@@ -92,7 +99,12 @@ export function createImageGenerationLifecycle(
     } catch (cause) {
       if (controller !== activeController) return
       let message = 'We could not generate that image. Please try again later.'
-      if (cause instanceof StudioFundingError) message = cause.message
+      if (
+        cause instanceof StudioFundingError ||
+        cause instanceof ReferenceImageError
+      ) {
+        message = cause.message
+      }
       if (activeController.signal.aborted) {
         message =
           'The request may still be processing. You can generate again when ready.'
