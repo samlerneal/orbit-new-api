@@ -108,6 +108,26 @@ async function render(funding = initial, locked = false) {
   )
 }
 
+test('billing selection moves the primary highlight without saving configuration', async () => {
+  await render()
+  const account = button('My account')
+  const key = button('API Key')
+  for (const option of [account, key]) {
+    assert.equal(option.classList.contains('aria-pressed:bg-primary/20'), true)
+    assert.equal(option.classList.contains('aria-pressed:ring-primary'), true)
+  }
+  assert.equal(account.getAttribute('aria-pressed'), 'true')
+  assert.equal(key.getAttribute('aria-pressed'), 'false')
+  await click('API Key')
+  assert.equal(account.getAttribute('aria-pressed'), 'false')
+  assert.equal(key.getAttribute('aria-pressed'), 'true')
+  await click('My account')
+  assert.equal(account.getAttribute('aria-pressed'), 'true')
+  assert.equal(key.getAttribute('aria-pressed'), 'false')
+  assert.deepEqual(calls, [])
+  assert.equal(saved, null)
+})
+
 test('validate does not save; saving is explicit and keys are not persisted in browser storage', async () => {
   await render()
   await click('API Key')

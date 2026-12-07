@@ -143,10 +143,16 @@ export function StudioKeyDialog(props: StudioKeyDialogProps) {
                 variant='outline'
                 className='w-full'
               >
-                <ToggleGroupItem value='account' className='flex-1'>
+                <ToggleGroupItem
+                  value='account'
+                  className='aria-pressed:border-primary aria-pressed:bg-primary/20 aria-pressed:text-foreground aria-pressed:ring-primary aria-pressed:hover:bg-primary/25 flex-1 aria-pressed:ring-1'
+                >
                   {t('My account')}
                 </ToggleGroupItem>
-                <ToggleGroupItem value='key' className='flex-1'>
+                <ToggleGroupItem
+                  value='key'
+                  className='aria-pressed:border-primary aria-pressed:bg-primary/20 aria-pressed:text-foreground aria-pressed:ring-primary aria-pressed:hover:bg-primary/25 flex-1 aria-pressed:ring-1'
+                >
                   API Key
                 </ToggleGroupItem>
               </ToggleGroup>
