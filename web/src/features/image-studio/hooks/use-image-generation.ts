@@ -8,6 +8,7 @@ import {
 import { StudioFundingError } from '../lib/studio-funding'
 import {
   imageAspectMetadata,
+  MAX_IMAGE_BATCH_COUNT,
   type GeneratedImage,
   type ImageAspect,
   type ImageGenerationResponse,
@@ -19,6 +20,8 @@ const initialState: ImageGenerationState = {
   status: 'idle',
   imageUrl: null,
   error: null,
+  images: [],
+  total: 0,
 }
 
 export type ImageGenerationRequest = (
@@ -41,7 +44,7 @@ export function createImageGenerationLifecycle(
   let currentRequest = requestImage
   let currentSuccessHandler = onSuccess
   let controller: AbortController | null = null
-  let imageUrl: string | null = null
+  let images: GeneratedImage[] = []
   let state = initialState
 
   const publishState = (nextState: ImageGenerationState) => {
@@ -50,54 +53,97 @@ export function createImageGenerationLifecycle(
   }
 
   const clearImage = () => {
-    revokeImageObjectUrl(imageUrl)
-    imageUrl = null
+    images.forEach((image) => revokeImageObjectUrl(image.imageUrl))
+    images = []
   }
 
   const generate = async (
     prompt: string,
     aspect: ImageAspect,
-    reference?: File
+    reference?: File,
+    count = 1
   ) => {
-    if (controller) return
+    if (controller) return false
+    if (
+      !Number.isInteger(count) ||
+      count < 1 ||
+      count > MAX_IMAGE_BATCH_COUNT
+    ) {
+      return false
+    }
     clearImage()
     const activeController = new AbortController()
     controller = activeController
-    publishState({ status: 'generating', aspect, imageUrl: null, error: null })
+    // Keep the original billing revision/request closure for the entire batch.
+    const batchRequest = currentRequest
+    publishState({
+      status: 'generating',
+      aspect,
+      imageUrl: null,
+      error: null,
+      images,
+      total: count,
+    })
     try {
-      const response = await currentRequest(
-        prompt,
-        aspect,
-        activeController.signal,
-        reference
-      )
-      if (controller !== activeController) return
-      const blob = createImageBlob(response.data?.[0]?.b64_json || '')
-      const dimensions = await decodePngDimensions(blob)
-      if (controller !== activeController || activeController.signal.aborted) {
-        return
+      for (let index = 0; index < count; index += 1) {
+        if (controller !== activeController) return false
+        const response = await batchRequest(
+          prompt,
+          aspect,
+          activeController.signal,
+          reference
+        )
+        if (controller !== activeController) return false
+        const blob = createImageBlob(response.data?.[0]?.b64_json || '')
+        const dimensions = await decodePngDimensions(blob)
+        if (
+          controller !== activeController ||
+          activeController.signal.aborted
+        ) {
+          return false
+        }
+        const expected = imageAspectMetadata[aspect]
+        if (
+          dimensions.width !== expected.width ||
+          dimensions.height !== expected.height
+        ) {
+          throw new Error('Invalid image response')
+        }
+        const imageUrl = URL.createObjectURL(blob)
+        const generatedImage = {
+          aspect,
+          blob,
+          generationId: crypto.randomUUID(),
+          height: dimensions.height,
+          imageUrl,
+          size: `${dimensions.width}×${dimensions.height} PNG`,
+          width: dimensions.width,
+        }
+        images = [...images, generatedImage]
+        publishState({
+          status: 'generating',
+          aspect,
+          imageUrl: null,
+          error: null,
+          images,
+          total: count,
+        })
+        currentSuccessHandler?.(generatedImage, prompt)
       }
-      const expected = imageAspectMetadata[aspect]
-      if (
-        dimensions.width !== expected.width ||
-        dimensions.height !== expected.height
-      ) {
-        throw new Error('Invalid image response')
-      }
-      imageUrl = URL.createObjectURL(blob)
-      const generatedImage = {
-        aspect,
-        blob,
-        generationId: crypto.randomUUID(),
-        height: dimensions.height,
-        imageUrl,
-        size: `${dimensions.width}×${dimensions.height} PNG`,
-        width: dimensions.width,
-      }
-      publishState({ status: 'success', imageUrl, error: null, generatedImage })
-      currentSuccessHandler?.(generatedImage, prompt)
+      if (controller !== activeController) return false
+      const generatedImage = images.at(-1)
+      if (!generatedImage) return false
+      publishState({
+        status: 'success',
+        imageUrl: generatedImage.imageUrl,
+        error: null,
+        generatedImage,
+        images,
+        total: count,
+      })
+      return true
     } catch (cause) {
-      if (controller !== activeController) return
+      if (controller !== activeController) return false
       let message = 'We could not generate that image. Please try again later.'
       if (
         cause instanceof StudioFundingError ||
@@ -113,7 +159,10 @@ export function createImageGenerationLifecycle(
         status: 'error',
         imageUrl: null,
         error: message,
+        images,
+        total: count,
       })
+      return false
     } finally {
       if (controller === activeController) controller = null
     }
@@ -127,6 +176,8 @@ export function createImageGenerationLifecycle(
       imageUrl: null,
       error:
         'The request may still be processing. You can generate again when ready.',
+      images,
+      total: state.total,
     })
     controller = null
   }
@@ -139,6 +190,8 @@ export function createImageGenerationLifecycle(
   }
 
   const invalidateCurrentImage = () => {
+    controller?.abort()
+    controller = null
     clearImage()
     publishState(initialState)
   }
@@ -148,6 +201,26 @@ export function createImageGenerationLifecycle(
     generate,
     getState: () => state,
     invalidateCurrentImage,
+    removeImage: (generationId: string) => {
+      if (controller) return
+      const removed = images.find(
+        (image) => image.generationId === generationId
+      )
+      if (!removed) return
+      revokeImageObjectUrl(removed.imageUrl)
+      images = images.filter((image) => image !== removed)
+      if (!images.length) publishState(initialState)
+      else if (state.status === 'success') {
+        const generatedImage = images.at(-1)
+        if (!generatedImage) return
+        publishState({
+          ...state,
+          images,
+          generatedImage,
+          imageUrl: generatedImage.imageUrl,
+        })
+      } else publishState({ ...state, images })
+    },
     setRequestImage: (nextRequest: ImageGenerationRequest) => {
       currentRequest = nextRequest
     },
@@ -185,6 +258,7 @@ export function useImageGeneration(
     state,
     generate: lifecycleRef.current.generate,
     invalidateCurrentImage: lifecycleRef.current.invalidateCurrentImage,
+    removeImage: lifecycleRef.current.removeImage,
     stopWaiting: lifecycleRef.current.stopWaiting,
   }
 }

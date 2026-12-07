@@ -44,7 +44,12 @@ export type GeneratedImage = {
   width: number
 }
 
-export type ImageGenerationState =
+export const MAX_IMAGE_BATCH_COUNT = 10
+
+export type ImageGenerationState = {
+  images: GeneratedImage[]
+  total: number
+} & (
   | { status: 'idle'; imageUrl: null; error: null }
   | {
       status: 'generating'
@@ -59,3 +64,4 @@ export type ImageGenerationState =
       generatedImage: GeneratedImage
     }
   | { status: 'error'; imageUrl: null; error: string }
+)

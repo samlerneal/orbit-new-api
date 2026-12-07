@@ -96,6 +96,143 @@ beforeEach(() => {
 })
 
 describe('image generation request lifecycle', () => {
+  test('runs a bounded batch sequentially with the original request and saves every image', async () => {
+    const first = deferred<ImageGenerationResponse>()
+    const saved: string[] = []
+    let calls = 0
+    let replacementCalls = 0
+    const lifecycle = createImageGenerationLifecycle(
+      async () => {
+        calls += 1
+        return calls === 1
+          ? first.promise
+          : { data: [{ b64_json: squarePngBase64 }] }
+      },
+      () => undefined,
+      (image) => {
+        saved.push(image.generationId)
+      }
+    )
+    const result = lifecycle.generate('batch', 'square', undefined, 3)
+    assert.equal(calls, 1)
+    lifecycle.setRequestImage(async () => {
+      replacementCalls += 1
+      throw new Error('changed payer')
+    })
+    first.resolve({ data: [{ b64_json: squarePngBase64 }] })
+    assert.equal(await result, true)
+    assert.equal(calls, 3)
+    assert.equal(replacementCalls, 0)
+    assert.equal(new Set(saved).size, 3)
+    assert.equal(lifecycle.getState().images.length, 3)
+    lifecycle.dispose()
+  })
+
+  test('rejects invalid counts without requests and stops a batch on its first failure', async () => {
+    let calls = 0
+    const lifecycle = createImageGenerationLifecycle(
+      async () => {
+        calls += 1
+        if (calls === 2) throw new Error('failed')
+        return { data: [{ b64_json: squarePngBase64 }] }
+      },
+      () => undefined
+    )
+    for (const count of [0, -1, 1.5, 11, Number.NaN, Infinity]) {
+      assert.equal(
+        await lifecycle.generate('batch', 'square', undefined, count),
+        false
+      )
+    }
+    assert.equal(calls, 0)
+    assert.equal(
+      await lifecycle.generate('batch', 'square', undefined, 3),
+      false
+    )
+    assert.equal(calls, 2)
+    assert.equal(lifecycle.getState().status, 'error')
+    assert.equal(lifecycle.getState().images.length, 1)
+    lifecycle.dispose()
+  })
+
+  test('stopping or disposing a batch prevents all remaining requests', async () => {
+    for (const action of ['stopWaiting', 'dispose'] as const) {
+      const pending = deferred<ImageGenerationResponse>()
+      let calls = 0
+      const lifecycle = createImageGenerationLifecycle(
+        () => {
+          calls += 1
+          return pending.promise
+        },
+        () => undefined
+      )
+      const result = lifecycle.generate('batch', 'square', undefined, 3)
+      lifecycle[action]()
+      pending.resolve({ data: [{ b64_json: squarePngBase64 }] })
+      assert.equal(await result, false)
+      assert.equal(calls, 1)
+      assert.equal(lifecycle.getState().images.length, 0)
+    }
+  })
+
+  test('stopping after a completed image preserves it and does not issue the third request', async () => {
+    const pending = deferred<ImageGenerationResponse>()
+    const secondStarted = deferred<void>()
+    let calls = 0
+    const lifecycle = createImageGenerationLifecycle(
+      async () => {
+        calls += 1
+        if (calls === 2) {
+          secondStarted.resolve()
+          return pending.promise
+        }
+        return { data: [{ b64_json: squarePngBase64 }] }
+      },
+      () => undefined
+    )
+    const result = lifecycle.generate('partial stop', 'square', undefined, 3)
+    await secondStarted.promise
+    assert.equal(lifecycle.getState().images.length, 1)
+    lifecycle.stopWaiting()
+    pending.resolve({ data: [{ b64_json: squarePngBase64 }] })
+    assert.equal(await result, false)
+    assert.equal(calls, 2)
+    assert.equal(lifecycle.getState().images.length, 1)
+    lifecycle.dispose()
+  })
+
+  test('accepts the maximum batch and releases only deleted images before final cleanup', async () => {
+    let calls = 0
+    const revoked: string[] = []
+    mock.method(URL, 'createObjectURL', () => `blob:batch-${calls}`)
+    mock.method(URL, 'revokeObjectURL', (url: string) => revoked.push(url))
+    const reference = new File(['reference'], 'source.png', {
+      type: 'image/png',
+    })
+    const lifecycle = createImageGenerationLifecycle(
+      async (prompt, aspect, _signal, file) => {
+        assert.equal(prompt, 'same instruction')
+        assert.equal(aspect, 'square')
+        assert.equal(file, reference)
+        calls += 1
+        return { data: [{ b64_json: squarePngBase64 }] }
+      },
+      () => undefined
+    )
+    assert.equal(
+      await lifecycle.generate('same instruction', 'square', reference, 10),
+      true
+    )
+    assert.equal(calls, 10)
+    const first = lifecycle.getState().images[0]
+    lifecycle.removeImage(first.generationId)
+    assert.equal(lifecycle.getState().images.length, 9)
+    assert.deepEqual(revoked, ['blob:batch-1'])
+    lifecycle.dispose()
+    assert.equal(revoked.length, 10)
+    assert.equal(new Set(revoked).size, 10)
+  })
+
   test('sends one request through repeated generate calls', async () => {
     const pending = deferred<ImageGenerationResponse>()
     let requests = 0

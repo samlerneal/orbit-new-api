@@ -171,6 +171,20 @@ function setTextareaValue(value: string) {
   textarea.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
+function setQuantityValue(value: string) {
+  const input = container.querySelector(
+    'input[type="number"]'
+  ) as HTMLInputElement
+  assert.ok(input)
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    'value'
+  )?.set
+  assert.ok(setter)
+  setter.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
 before(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/image-studio' })
   globalThis.createImageBitmap = async (source) => {
@@ -518,6 +532,61 @@ describe('image studio workbench', () => {
     assert.ok(container.querySelector('[aria-label="Image size: 1:1"]'))
   })
 
+  test('clears the submitted prompt and reference only after a successful batch', async () => {
+    const response = deferred<{ data: Array<{ b64_json: string }> }>()
+    renderWorkbench(() => response.promise)
+    const input = container.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement
+    Object.defineProperty(input, 'files', {
+      configurable: true,
+      value: [
+        new File([Buffer.from(squarePngBase64, 'base64')], 'source.png', {
+          type: 'image/png',
+        }),
+      ],
+    })
+    await act(async () =>
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    )
+    await act(async () => setTextareaValue('Submitted prompt'))
+    await act(async () => generateButton().click())
+    assert.ok(container.querySelector('img[alt="Reference image"]'))
+    await act(async () =>
+      response.resolve({ data: [{ b64_json: squarePngBase64 }] })
+    )
+    assert.equal(
+      (container.querySelector('textarea') as HTMLTextAreaElement).value,
+      ''
+    )
+    assert.equal(container.querySelector('img[alt="Reference image"]'), null)
+    assert.ok(container.querySelector('img[alt="Generated image"]'))
+    assert.ok(action('Image size: 1:1'))
+  })
+
+  test('preserves a next prompt typed during generation and keeps failed input', async () => {
+    const response = deferred<{ data: Array<{ b64_json: string }> }>()
+    renderWorkbench(() => response.promise)
+    await act(async () => setTextareaValue('First prompt'))
+    await act(async () => generateButton().click())
+    await act(async () => setTextareaValue('Next prompt'))
+    await act(async () =>
+      response.resolve({ data: [{ b64_json: squarePngBase64 }] })
+    )
+    assert.equal(
+      (container.querySelector('textarea') as HTMLTextAreaElement).value,
+      'Next prompt'
+    )
+    renderWorkbench(async () => {
+      throw new Error('failure')
+    })
+    await act(async () => generateButton().click())
+    assert.equal(
+      (container.querySelector('textarea') as HTMLTextAreaElement).value,
+      'Next prompt'
+    )
+  })
+
   test('enforces the 4,000 Unicode code point boundary', () => {
     renderWorkbench()
     flushSync(() =>
@@ -531,6 +600,71 @@ describe('image studio workbench', () => {
     assert.equal(generateButton().getAttribute('aria-disabled'), 'true')
     flushSync(() => generateButton().click())
     assert.equal(requests.length, 0)
+  })
+
+  test('validates quantity before sending and renders every completed image with the chosen count retained', async () => {
+    await act(async () =>
+      renderWorkbench(async (prompt, aspect, signal, reference) => {
+        requests.push({ prompt, aspect, signal, reference })
+        return { data: [{ b64_json: squarePngBase64 }] }
+      })
+    )
+    await act(async () => setTextareaValue('One batch'))
+    const quantity = container.querySelector(
+      'input[type="number"]'
+    ) as HTMLInputElement
+    assert.equal(quantity.value, '1')
+    for (const invalid of ['', '0', '1.5', '11']) {
+      await act(async () => setQuantityValue(invalid))
+      assert.equal(quantity.getAttribute('aria-invalid'), 'true')
+      await act(async () => generateButton().click())
+      assert.equal(requests.length, 0)
+    }
+    await act(async () => setQuantityValue('2'))
+    await act(async () => generateButton().click())
+    assert.equal(requests.length, 2)
+    assert.deepEqual(
+      requests.map((request) => request.prompt),
+      ['One batch', 'One batch']
+    )
+    assert.equal(quantity.value, '2')
+    assert.equal(
+      (container.querySelector('textarea') as HTMLTextAreaElement).value,
+      ''
+    )
+    assert.ok(action('View batch image 1'))
+    assert.ok(action('View batch image 2'))
+    await act(async () => action('View batch image 1').click())
+    assert.equal(
+      action('View batch image 1').getAttribute('aria-pressed'),
+      'true'
+    )
+    assert.ok(action('Download image'))
+  })
+
+  test('keeps completed images and submitted input after a later batch request fails without retrying', async () => {
+    await act(async () =>
+      renderWorkbench(async (prompt, aspect, signal) => {
+        requests.push({ prompt, aspect, signal })
+        if (requests.length === 2) throw new Error('second request failed')
+        return { data: [{ b64_json: squarePngBase64 }] }
+      })
+    )
+    await act(async () => {
+      setTextareaValue('Partial batch')
+      setQuantityValue('3')
+    })
+    await act(async () => generateButton().click())
+    assert.equal(requests.length, 2)
+    assert.ok(container.querySelector('img[alt="Generated image"]'))
+    assert.match(
+      container.querySelector('[role="alert"]')?.textContent ?? '',
+      /1 of 3/
+    )
+    assert.equal(
+      (container.querySelector('textarea') as HTMLTextAreaElement).value,
+      'Partial batch'
+    )
   })
 
   test('provides icon-only accessible download and reuse actions without generating twice', async () => {
@@ -654,7 +788,8 @@ describe('image studio workbench', () => {
           .getState()
           .auth.setUser({ id: 47, role: 1, username: 'image-history-test' })
       }
-      assert.deepEqual(revoked, ['blob:late-1', 'blob:late-2'])
+      assert.equal(createdUrls, 0)
+      assert.deepEqual(revoked, [])
     } finally {
       URL.createObjectURL = originalCreateObjectUrl
       URL.revokeObjectURL = originalRevokeObjectUrl

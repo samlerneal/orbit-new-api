@@ -40,6 +40,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -52,7 +53,7 @@ import { useImageHistory } from '../hooks/use-image-history'
 import { useReferenceImage } from '../hooks/use-reference-image'
 import type { ImageHistoryItem } from '../lib/image-history'
 import { studioAspects } from '../lib/studio-aspects'
-import type { ImageAspect } from '../types'
+import { MAX_IMAGE_BATCH_COUNT, type ImageAspect } from '../types'
 import { ImageHistoryPanel, StudioHistorySidebar } from './studio-history'
 import { StudioIconAction } from './studio-icon-action'
 import { StudioSizeDialog } from './studio-size-dialog'
@@ -96,6 +97,11 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   const { t } = useTranslation()
   const promptId = useId()
   const promptErrorId = useId()
+  const quantityId = useId()
+  const quantityErrorId = useId()
+  const [quantity, setQuantity] = useState('1')
+  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null)
+  const promptRevision = useRef(0)
   const [prompt, setPrompt] = useState('')
   const [submittedPrompt, setSubmittedPrompt] = useState('')
   const [aspect, setAspect] = useState<ImageAspect>('square')
@@ -142,16 +148,16 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     },
     [addGeneratedImage]
   )
-  const { state, generate, invalidateCurrentImage, stopWaiting } =
+  const { state, generate, invalidateCurrentImage, removeImage, stopWaiting } =
     useImageGeneration(props.requestImage, handleGeneratedImage)
   invalidateCurrentImageRef.current = invalidateCurrentImage
 
   useEffect(() => {
-    if (state.status !== 'success') return
+    if (state.status === 'idle') return
     if (
       authReady &&
       authOwnerId !== null &&
-      currentImageOwnerId === authOwnerId
+      generationOwnerRef.current === authOwnerId
     ) {
       return
     }
@@ -168,8 +174,10 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   const selected = history.find((item) => item.id === selectedHistoryId)
   const currentVisible =
     authReady && authOwnerId !== null && currentImageOwnerId === authOwnerId
+  const batchImages = currentVisible ? state.images : []
   const currentImage =
-    currentVisible && state.status === 'success' ? state.generatedImage : null
+    batchImages.find((image) => image.generationId === selectedBatchId) ??
+    batchImages.at(-1)
   const displayedUrl = selected
     ? historyUrls[selected.id]
     : currentImage?.imageUrl
@@ -181,6 +189,12 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   const isGenerating = state.status === 'generating'
   const promptLength = [...prompt.trim()].length
   const promptValid = promptLength > 0 && promptLength <= 4000
+  const count = Number(quantity)
+  const quantityValid =
+    /^\d+$/.test(quantity) &&
+    Number.isInteger(count) &&
+    count >= 1 &&
+    count <= MAX_IMAGE_BATCH_COUNT
   const ratio =
     studioAspects.find((option) => option.value === aspect)?.ratio ?? '1:1'
 
@@ -193,14 +207,16 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     setSelectedHistoryId(null)
     setGalleryOpen(false)
     setPrompt('')
+    promptRevision.current += 1
     referenceImage.clear()
     setSubmittedPrompt('')
     invalidateCurrentImage()
     setCurrentImageOwnerId(null)
   }
-  const startGeneration = () => {
+  const startGeneration = async () => {
     if (
       !promptValid ||
+      !quantityValid ||
       referenceImage.pending ||
       !!referenceImage.error ||
       isGenerating ||
@@ -212,10 +228,27 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     }
     generationOwnerRef.current = authOwnerId
     setCurrentImageOwnerId(null)
+    setSelectedBatchId(null)
     setSelectedHistoryId(null)
     setGalleryOpen(false)
     setSubmittedPrompt(prompt)
-    void generate(prompt, aspect, referenceImage.reference?.file)
+    const submittedRevision = promptRevision.current
+    const completed = await generate(
+      prompt,
+      aspect,
+      referenceImage.reference?.file,
+      count
+    )
+    const auth = useAuthStore.getState().auth
+    if (
+      !completed ||
+      auth.bootstrapState !== 'complete' ||
+      auth.user?.id !== authOwnerId
+    ) {
+      return
+    }
+    if (promptRevision.current === submittedRevision) setPrompt('')
+    referenceImage.clear()
   }
   const historyProps = {
     history,
@@ -307,14 +340,49 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                 <>
                   {isGenerating ? (
                     <div
-                      className='text-muted-foreground flex flex-1 flex-col items-center justify-center gap-4 py-12'
+                      className='text-muted-foreground flex flex-col items-center justify-center gap-3 py-4'
                       role='status'
                     >
                       <span className='border-primary size-10 animate-spin rounded-full border-2 border-t-transparent' />
-                      <p>{t('Generating your image…')}</p>
+                      <p>
+                        {t('Generating image {{current}} of {{total}}', {
+                          current: Math.min(
+                            state.images.length + 1,
+                            state.total
+                          ),
+                          total: state.total,
+                        })}
+                      </p>
                     </div>
                   ) : null}
-                  {!isGenerating && displayedUrl && metadata ? (
+                  {batchImages.length > 1 && !selected && (
+                    <div
+                      className='flex flex-wrap justify-center gap-2'
+                      aria-label={t('Batch images')}
+                    >
+                      {batchImages.map((image, index) => (
+                        <Button
+                          key={image.generationId}
+                          variant='outline'
+                          className='aria-pressed:border-primary aria-pressed:bg-primary/10 size-20 p-1'
+                          aria-label={t('View batch image {{number}}', {
+                            number: index + 1,
+                          })}
+                          aria-pressed={
+                            currentImage?.generationId === image.generationId
+                          }
+                          onClick={() => setSelectedBatchId(image.generationId)}
+                        >
+                          <img
+                            src={image.imageUrl}
+                            alt=''
+                            className='size-full rounded object-contain'
+                          />
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                  {displayedUrl && metadata ? (
                     <div className='m-auto flex w-full max-w-3xl flex-col items-center gap-3 py-4'>
                       <img
                         src={displayedUrl}
@@ -330,9 +398,11 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                         <StudioIconAction
                           label={t('Reuse prompt and settings')}
                           icon={Refresh01Icon}
+                          unavailable={isGenerating}
                           onClick={() => {
                             referenceImage.clear()
                             setPrompt(displayedPrompt)
+                            promptRevision.current += 1
                             setAspect(metadata.aspect)
                           }}
                         />
@@ -345,6 +415,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                           label={t('Delete image')}
                           icon={Delete02Icon}
                           variant='destructive'
+                          unavailable={isGenerating}
                           onClick={() => {
                             if (displayedRecord) setDeleteId(displayedRecord.id)
                             else startNew()
@@ -361,14 +432,23 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                       </details>
                     </div>
                   ) : null}
-                  {!isGenerating &&
-                  !displayedUrl &&
-                  state.status === 'error' ? (
+                  {state.status === 'error' ? (
                     <div
                       className='text-muted-foreground m-auto flex max-w-sm flex-col gap-3 py-12 text-center'
                       role='alert'
                     >
                       <p>{t(state.error)}</p>
+                      {state.total > 1 && (
+                        <p>
+                          {t(
+                            'Batch stopped: {{completed}} of {{total}} images completed. No further requests will be sent.',
+                            {
+                              completed: state.images.length,
+                              total: state.total,
+                            }
+                          )}
+                        </p>
+                      )}
                     </div>
                   ) : null}
                   {!isGenerating &&
@@ -437,7 +517,10 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
               <textarea
                 id={promptId}
                 value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
+                onChange={(event) => {
+                  promptRevision.current += 1
+                  setPrompt(event.target.value)
+                }}
                 rows={3}
                 className='placeholder:text-muted-foreground max-h-40 min-h-16 w-full resize-y bg-transparent text-base outline-offset-2 sm:text-sm'
                 placeholder={
@@ -460,7 +543,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                 </p>
               )}
               <div
-                className='mt-2 flex min-w-0 items-center gap-2'
+                className='mt-2 flex min-w-0 flex-wrap items-center gap-2'
                 data-image-studio-config
               >
                 <select
@@ -480,6 +563,30 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                   <span className='text-muted-foreground'>{t('Size')}</span>
                   <span>{ratio}</span>
                 </Button>
+                <div className='bg-muted flex h-10 items-center gap-1 rounded-lg border px-2 pointer-coarse:h-11'>
+                  <label
+                    htmlFor={quantityId}
+                    className='text-muted-foreground text-xs'
+                  >
+                    {t('Quantity')}
+                  </label>
+                  <Input
+                    id={quantityId}
+                    type='number'
+                    inputMode='numeric'
+                    min={1}
+                    max={MAX_IMAGE_BATCH_COUNT}
+                    step={1}
+                    value={quantity}
+                    disabled={isGenerating}
+                    onChange={(event) => setQuantity(event.target.value)}
+                    aria-invalid={!quantityValid}
+                    aria-describedby={
+                      !quantityValid ? quantityErrorId : undefined
+                    }
+                    className='h-8 w-12 border-0 px-1 text-center shadow-none'
+                  />
+                </div>
                 <span className='ml-auto inline-flex'>
                   <input
                     ref={attachmentInput}
@@ -518,6 +625,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                     variant='default'
                     unavailable={
                       !promptValid ||
+                      !quantityValid ||
                       referenceImage.pending ||
                       !!referenceImage.error ||
                       !authReady ||
@@ -528,6 +636,17 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                   />
                 )}
               </div>
+              {!quantityValid && (
+                <p
+                  id={quantityErrorId}
+                  role='alert'
+                  className='text-destructive mt-2 text-xs'
+                >
+                  {t('Enter a whole number from 1 to {{max}}.', {
+                    max: MAX_IMAGE_BATCH_COUNT,
+                  })}
+                </p>
+              )}
             </section>
           </div>
         </div>
@@ -571,9 +690,14 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
             <AlertDialogAction
               onClick={() => {
                 if (!deleteId) return
+                const deletedRecord = history.find(
+                  (item) => item.id === deleteId
+                )
+                if (deletedRecord?.generationId) {
+                  removeImage(deletedRecord.generationId)
+                }
                 if (displayedRecord?.id === deleteId) {
                   setSelectedHistoryId(null)
-                  invalidateCurrentImage()
                 }
                 void removeHistoryItem(deleteId)
                 setDeleteId(null)
