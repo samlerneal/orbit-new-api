@@ -387,18 +387,15 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
               aria-label={t('Image composer')}
               data-image-studio-composer
             >
-              {props.funding && (
-                <p className='text-muted-foreground mb-2 text-xs' role='status'>
-                  {props.funding.label}
-                </p>
-              )}
               {saveWarning && (
                 <p className='text-destructive mb-2 text-xs' role='status'>
                   {t('This image was not saved to history.')}
                 </p>
               )}
-              <div className='text-muted-foreground mb-2 flex items-center justify-between gap-2 text-xs'>
-                <label htmlFor={promptId}>{t('Image prompt')}</label>
+              <div className='text-muted-foreground mb-2 flex items-center justify-end gap-2 text-xs'>
+                <label htmlFor={promptId} className='sr-only'>
+                  {t('Image prompt')}
+                </label>
                 <span className={cn(promptLength > 4000 && 'text-destructive')}>
                   {promptLength} / 4000
                 </span>

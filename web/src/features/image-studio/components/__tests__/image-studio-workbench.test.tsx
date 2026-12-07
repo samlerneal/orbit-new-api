@@ -218,6 +218,37 @@ after(() => {
 })
 
 describe('image studio workbench', () => {
+  test('keeps composer labels visually hidden while preserving the prompt name and counter', async () => {
+    for (const label of [
+      'Current billing: My account',
+      'Current billing: API Key',
+    ]) {
+      await act(async () =>
+        root.render(
+          createElement(ImageStudioWorkbench, {
+            requestImage: pendingRequest,
+            funding: {
+              canGenerate: true,
+              label,
+              onOpen: () => undefined,
+              dialog: () => null,
+            },
+          })
+        )
+      )
+      const composer = container.querySelector('[data-image-studio-composer]')
+      assert.ok(composer)
+      assert.equal(composer.textContent?.includes(label), false)
+      const textarea = composer.querySelector('textarea')
+      assert.ok(textarea)
+      const promptLabel = composer.querySelector(`label[for="${textarea.id}"]`)
+      assert.equal(promptLabel?.textContent, i18n.t('Image prompt'))
+      assert.equal(promptLabel?.classList.contains('sr-only'), true)
+      assert.match(composer.textContent ?? '', /0 \/ 4000/)
+      assert.equal(requests.length, 0)
+    }
+  })
+
   test('offers all three approved canvases and keeps automatic size unavailable', () => {
     renderWorkbench()
     for (const [label, ratio] of [
