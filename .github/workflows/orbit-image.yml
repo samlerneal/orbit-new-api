@@ -47,6 +47,9 @@ jobs:
       - name: Run image studio backend regressions
         run: go test ./middleware ./controller ./relay/channel/openai -run 'ImageStudio|Square' -count=1
 
+      - name: Run registration index repair regressions
+        run: go test ./model ./controller ./cmd/o031-register-index-repair -run 'TestStartupRestoresO031|TestO031(IndexRepair|Startup)|TestRepairCreates|TestRegistrationSucceeds' -count=1
+
       - name: Install frontend dependencies
         working-directory: web
         run: bun install --frozen-lockfile

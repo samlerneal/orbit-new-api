@@ -314,6 +314,9 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if err := ensureO031UserCreationIndex(DB); err != nil {
+		return err
+	}
 	if err := ensurePaymentCampaignClaimIndexes(DB); err != nil {
 		return err
 	}
@@ -409,6 +412,9 @@ func migrateDBFast() error {
 		if err != nil {
 			return err
 		}
+	}
+	if err := ensureO031UserCreationIndex(DB); err != nil {
+		return err
 	}
 	if err := ensurePaymentCampaignClaimIndexes(DB); err != nil {
 		return err
