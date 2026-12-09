@@ -4,8 +4,6 @@ import { decodePngDimensions, maxImageBytes } from './image-generation'
 export const IMAGE_HISTORY_DATABASE = 'orbit-image-history'
 const IMAGE_HISTORY_STORE = 'images'
 const IMAGE_HISTORY_OWNER_STORE = 'owners'
-export const MAX_HISTORY_IMAGES = 20
-export const MAX_HISTORY_BYTES = 100 * 1024 * 1024
 export const IMAGE_HISTORY_OPEN_TIMEOUT_MS = 3_000
 
 export type ImageHistoryItem = {
@@ -197,14 +195,6 @@ function sortHistory(items: ImageHistoryItem[]): ImageHistoryItem[] {
   return [...items].sort((left, right) => right.createdAt - left.createdAt)
 }
 
-function retainedItems(items: ImageHistoryItem[]): ImageHistoryItem[] {
-  let totalBytes = 0
-  return sortHistory(items).filter((item, index) => {
-    totalBytes += item.blob.size
-    return index < MAX_HISTORY_IMAGES && totalBytes <= MAX_HISTORY_BYTES
-  })
-}
-
 async function withDatabase<T>(
   operation: (database: IDBDatabase) => Promise<T>
 ) {
@@ -266,7 +256,7 @@ export async function loadImageHistory(
       await completeTransaction(transaction)
     })
   }
-  return retainedItems(validItems)
+  return sortHistory(validItems)
 }
 
 export async function saveImageHistoryItem(
@@ -275,6 +265,7 @@ export async function saveImageHistoryItem(
   const metadata = imageAspectMetadata[item.aspect]
   if (
     !isValidImage(item) ||
+    !metadata ||
     item.width !== metadata.width ||
     item.height !== metadata.height ||
     item.size !== metadata.size
@@ -284,32 +275,6 @@ export async function saveImageHistoryItem(
   if (!(await hasVerifiedImageFacts(item))) {
     throw new Error('Invalid image history item')
   }
-  const existing = await withDatabase(async (database) => {
-    const transaction = database.transaction(IMAGE_HISTORY_STORE, 'readonly')
-    const request = transaction
-      .objectStore(IMAGE_HISTORY_STORE)
-      .index('ownerCreatedAt')
-      .getAll(
-        IDBKeyRange.bound(
-          [item.ownerId, 0],
-          [item.ownerId, Number.MAX_SAFE_INTEGER]
-        )
-      )
-    const result = await requestValue(request)
-    await completeTransaction(transaction)
-    return result
-  })
-  const verifiedExisting = (
-    await Promise.all(
-      existing.map(async (candidate) =>
-        isValidImage(candidate) &&
-        candidate.ownerId === item.ownerId &&
-        (await hasVerifiedImageFacts(candidate))
-          ? normalizeImageHistoryItem(candidate)
-          : null
-      )
-    )
-  ).filter((candidate): candidate is ImageHistoryItem => !!candidate)
   await withDatabase(async (database) => {
     const transaction = database.transaction(
       [IMAGE_HISTORY_STORE, IMAGE_HISTORY_OWNER_STORE],
@@ -317,41 +282,14 @@ export async function saveImageHistoryItem(
     )
     const images = transaction.objectStore(IMAGE_HISTORY_STORE)
     const owners = transaction.objectStore(IMAGE_HISTORY_OWNER_STORE)
-    const current = await requestValue(
+    const duplicate = await requestValue(
       images
-        .index('ownerCreatedAt')
-        .getAll(
-          IDBKeyRange.bound(
-            [item.ownerId, 0],
-            [item.ownerId, Number.MAX_SAFE_INTEGER]
-          )
-        )
+        .index('ownerGenerationId')
+        .getKey([item.ownerId, item.generationId])
     )
-    if (current.length !== existing.length) {
-      transaction.abort()
-      throw new Error('Image history operation failed')
-    }
-    const duplicate = current.some(
-      (candidate) =>
-        isValidImage(candidate) &&
-        candidate.ownerId === item.ownerId &&
-        candidate.generationId === item.generationId
-    )
-    if (!duplicate) {
-      const retained = retainedItems([item, ...verifiedExisting])
-      const retainedIds = new Set(retained.map((candidate) => candidate.id))
-      for (const candidate of current) {
-        if (
-          candidate &&
-          typeof candidate === 'object' &&
-          typeof (candidate as { id?: unknown }).id === 'string' &&
-          !retainedIds.has((candidate as { id: string }).id)
-        ) {
-          images.delete((candidate as { id: string }).id)
-        }
-      }
-      images.put(item)
-    }
+    // Never evict older images to make space. A failed write is reported to the
+    // caller so the current result can still be downloaded without data loss.
+    if (duplicate === undefined) images.add(item)
     owners.put({ ownerId: item.ownerId })
     await completeTransaction(transaction)
   })

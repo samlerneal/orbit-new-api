@@ -40,7 +40,12 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from '@/components/ui/input-group'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -543,19 +548,22 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                 </p>
               )}
               <div
-                className='mt-2 flex min-w-0 flex-wrap items-center gap-2'
+                className='mt-2 flex min-w-0 flex-wrap items-center gap-1 sm:gap-2'
                 data-image-studio-config
               >
-                <select
+                <NativeSelect
                   aria-label={t('Model')}
                   defaultValue='gpt-image-2'
-                  className='bg-muted h-9 max-w-40 min-w-0 flex-1 rounded-lg border px-2 text-xs pointer-coarse:h-11'
+                  className='max-w-40 min-w-28 flex-1 [&>select]:h-9 [&>select]:rounded-full [&>select]:text-xs sm:[&>select]:text-sm pointer-coarse:[&>select]:h-11'
                 >
-                  <option value='gpt-image-2'>GPT Image 2</option>
-                </select>
+                  <NativeSelectOption value='gpt-image-2'>
+                    GPT Image 2
+                  </NativeSelectOption>
+                </NativeSelect>
                 <Button
                   variant='outline'
                   size='lg'
+                  className='border-input rounded-full text-xs sm:text-sm pointer-coarse:h-11'
                   aria-haspopup='dialog'
                   aria-label={`${t('Image size')}: ${ratio}`}
                   onClick={() => setSizeOpen(true)}
@@ -563,20 +571,15 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                   <span className='text-muted-foreground'>{t('Size')}</span>
                   <span>{ratio}</span>
                 </Button>
-                <div className='bg-muted flex h-10 items-center gap-1 rounded-lg border px-2 pointer-coarse:h-11'>
-                  <label
-                    htmlFor={quantityId}
-                    className='text-muted-foreground text-xs'
-                  >
-                    {t('Quantity')}
-                  </label>
-                  <Input
+                <InputGroup className='h-9 w-18 rounded-full sm:w-20 pointer-coarse:h-11'>
+                  <InputGroupAddon className='text-xs sm:text-sm'>
+                    <label htmlFor={quantityId}>{t('Quantity')}</label>
+                  </InputGroupAddon>
+                  <InputGroupInput
                     id={quantityId}
-                    type='number'
+                    type='text'
                     inputMode='numeric'
-                    min={1}
-                    max={MAX_IMAGE_BATCH_COUNT}
-                    step={1}
+                    pattern='[0-9]*'
                     value={quantity}
                     disabled={isGenerating}
                     onChange={(event) => setQuantity(event.target.value)}
@@ -584,10 +587,10 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                     aria-describedby={
                       !quantityValid ? quantityErrorId : undefined
                     }
-                    className='h-8 w-12 border-0 px-1 text-center shadow-none'
+                    className='min-w-0 px-2 text-center text-xs sm:text-sm'
                   />
-                </div>
-                <span className='ml-auto inline-flex'>
+                </InputGroup>
+                <span className='ml-auto inline-flex items-center gap-1 sm:gap-2'>
                   <input
                     ref={attachmentInput}
                     type='file'
@@ -611,30 +614,30 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                     }
                     onClick={() => attachmentInput.current?.click()}
                   />
+                  {isGenerating ? (
+                    <StudioIconAction
+                      label={t('Stop waiting')}
+                      icon={StopIcon}
+                      onClick={stopWaiting}
+                    />
+                  ) : (
+                    <StudioIconAction
+                      label={t('Generate image')}
+                      icon={ArrowUp01Icon}
+                      variant='default'
+                      unavailable={
+                        !promptValid ||
+                        !quantityValid ||
+                        referenceImage.pending ||
+                        !!referenceImage.error ||
+                        !authReady ||
+                        authOwnerId === null ||
+                        props.funding?.canGenerate === false
+                      }
+                      onClick={startGeneration}
+                    />
+                  )}
                 </span>
-                {isGenerating ? (
-                  <StudioIconAction
-                    label={t('Stop waiting')}
-                    icon={StopIcon}
-                    onClick={stopWaiting}
-                  />
-                ) : (
-                  <StudioIconAction
-                    label={t('Generate image')}
-                    icon={ArrowUp01Icon}
-                    variant='default'
-                    unavailable={
-                      !promptValid ||
-                      !quantityValid ||
-                      referenceImage.pending ||
-                      !!referenceImage.error ||
-                      !authReady ||
-                      authOwnerId === null ||
-                      props.funding?.canGenerate === false
-                    }
-                    onClick={startGeneration}
-                  />
-                )}
               </div>
               {!quantityValid && (
                 <p

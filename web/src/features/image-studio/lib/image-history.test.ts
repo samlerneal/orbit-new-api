@@ -10,8 +10,6 @@ import {
   IMAGE_HISTORY_DATABASE,
   openImageHistoryDatabase,
   loadImageHistory,
-  MAX_HISTORY_BYTES,
-  MAX_HISTORY_IMAGES,
   saveImageHistoryItem,
   type ImageHistoryItem,
 } from './image-history'
@@ -258,36 +256,28 @@ describe('image history storage', () => {
     assert.equal(loaded?.height, 1024)
   })
 
-  test('retains exactly twenty items then evicts the oldest', async () => {
-    for (let index = 0; index < MAX_HISTORY_IMAGES; index += 1) {
+  test('keeps older images after the history grows past twenty items', async () => {
+    for (let index = 0; index < 21; index += 1) {
       await saveImageHistoryItem(createItem(`${index}`, index))
     }
-    assert.equal((await loadImageHistory(ownerId)).length, MAX_HISTORY_IMAGES)
-
-    await saveImageHistoryItem(createItem('newest', MAX_HISTORY_IMAGES))
     const history = await loadImageHistory(ownerId)
-    assert.equal(history.length, MAX_HISTORY_IMAGES)
-    assert.equal(history.at(-1)?.id, '1')
-    assert.equal(history[0]?.id, 'newest')
+    assert.equal(history.length, 21)
+    assert.equal(history.at(-1)?.id, '0')
+    assert.equal(history[0]?.id, '20')
   })
 
-  test('retains exactly one hundred MiB then evicts by oldest creation time', async () => {
-    const imageBytes = MAX_HISTORY_BYTES / 5
-    for (let index = 0; index < 5; index += 1) {
+  test('keeps all images when the browser permits more than one hundred MiB', async () => {
+    const imageBytes = 18 * 1024 * 1024
+    for (let index = 0; index < 6; index += 1) {
       await saveImageHistoryItem(createItem(`${index}`, index, imageBytes))
     }
-    assert.equal(
-      (await loadImageHistory(ownerId)).reduce(
-        (total, item) => total + item.blob.size,
-        0
-      ),
-      MAX_HISTORY_BYTES
-    )
-
-    await saveImageHistoryItem(createItem('newest', 5, imageBytes))
     const history = await loadImageHistory(ownerId)
-    assert.equal(history.length, 5)
-    assert.equal(history.at(-1)?.id, '1')
+    assert.equal(history.length, 6)
+    assert.equal(history.at(-1)?.id, '0')
+    assert.equal(
+      history.reduce((total, item) => total + item.blob.size, 0),
+      imageBytes * 6
+    )
   })
 
   test('deletes individual items and clears the current owner only', async () => {

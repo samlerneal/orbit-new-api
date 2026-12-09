@@ -173,7 +173,7 @@ function setTextareaValue(value: string) {
 
 function setQuantityValue(value: string) {
   const input = container.querySelector(
-    'input[type="number"]'
+    'input[inputmode="numeric"]'
   ) as HTMLInputElement
   assert.ok(input)
   const setter = Object.getOwnPropertyDescriptor(
@@ -611,10 +611,12 @@ describe('image studio workbench', () => {
     )
     await act(async () => setTextareaValue('One batch'))
     const quantity = container.querySelector(
-      'input[type="number"]'
+      'input[inputmode="numeric"]'
     ) as HTMLInputElement
     assert.equal(quantity.value, '1')
-    for (const invalid of ['', '0', '1.5', '11']) {
+    assert.equal(quantity.type, 'text')
+    assert.equal(container.querySelector('input[type="number"]'), null)
+    for (const invalid of ['', '0', '1.5', '11', '1e1', '-1', 'abc']) {
       await act(async () => setQuantityValue(invalid))
       assert.equal(quantity.getAttribute('aria-invalid'), 'true')
       await act(async () => generateButton().click())
