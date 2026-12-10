@@ -4,6 +4,10 @@ import {
   ReferenceImageError,
   referenceImageErrorMessage,
 } from './hooks/use-reference-image'
+import {
+  imageDiagnosticContext,
+  ImageRequestError,
+} from './lib/image-diagnostics'
 import { safeStudioError } from './lib/studio-funding'
 import type { ImageAspect, ImageGenerationResponse } from './types'
 
@@ -38,7 +42,13 @@ export async function generateImage(
       body,
       config
     )
-    return response.data
+    return {
+      data: response.data?.data,
+      diagnosticContext: imageDiagnosticContext(
+        response.headers['x-oneapi-request-id'],
+        response.status
+      ),
+    }
   } catch (error) {
     const code = (
       error as { response?: { data?: { error?: { code?: string } } } }
@@ -53,7 +63,18 @@ export async function generateImage(
     ) {
       throw safeStudioError(error)
     }
-    // Do not retain an axios error that contains request headers/credentials.
-    throw new Error('Image generation failed')
+    const response = (
+      error as {
+        response?: { status?: unknown; headers?: Record<string, unknown> }
+      } | null
+    )?.response
+    const context = imageDiagnosticContext(
+      response?.headers?.['x-oneapi-request-id'],
+      response?.status
+    )
+    throw new ImageRequestError({
+      code: context.httpStatus ? 'IMAGE_HTTP_ERROR' : 'IMAGE_NETWORK_ERROR',
+      ...context,
+    })
   }
 }

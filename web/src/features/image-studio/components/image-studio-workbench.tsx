@@ -443,6 +443,24 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                       role='alert'
                     >
                       <p>{t(state.error)}</p>
+                      {state.diagnostic && (
+                        <div className='flex min-w-0 flex-col gap-1 text-xs break-all select-text'>
+                          <p>
+                            {t('Error')}: {state.diagnostic.code}
+                          </p>
+                          {state.diagnostic.httpStatus && (
+                            <p>HTTP {state.diagnostic.httpStatus}</p>
+                          )}
+                          {state.diagnostic.errorName && (
+                            <p>{state.diagnostic.errorName}</p>
+                          )}
+                          {state.diagnostic.requestId && (
+                            <p>
+                              {t('Request ID')}: {state.diagnostic.requestId}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       {state.total > 1 && (
                         <p>
                           {t(

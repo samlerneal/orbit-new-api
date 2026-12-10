@@ -25,6 +25,10 @@ const temporaryDirectory = await mkdtemp(
 
 const testEntries = [
   [
+    'api-diagnostics',
+    'src/features/image-studio/__tests__/api-diagnostics.test.ts',
+  ],
+  [
     'studio-key',
     'src/features/image-studio/components/__tests__/studio-key-dialog.test.tsx',
   ],

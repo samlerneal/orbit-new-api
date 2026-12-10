@@ -96,6 +96,78 @@ beforeEach(() => {
 })
 
 describe('image generation request lifecycle', () => {
+  test('reports browser decode failure after HTTP success without retaining content or retrying', async () => {
+    let calls = 0
+    const requestId = '202612100206079392782958268d9d6gjhr0EC9'
+    globalThis.createImageBitmap = async () => {
+      throw new DOMException('private image details', 'EncodingError')
+    }
+    const lifecycle = createImageGenerationLifecycle(
+      async () => {
+        calls += 1
+        return {
+          data: [{ b64_json: portraitPngBase64 }],
+          diagnosticContext: { requestId, httpStatus: 200 },
+        }
+      },
+      () => undefined
+    )
+    assert.equal(await lifecycle.generate('private prompt', 'portrait'), false)
+    const state = lifecycle.getState()
+    assert.equal(state.status, 'error')
+    if (state.status !== 'error') return
+    assert.deepEqual(state.diagnostic, {
+      code: 'IMAGE_DECODE_FAILED',
+      requestId,
+      httpStatus: 200,
+      errorName: 'EncodingError',
+    })
+    assert.equal(calls, 1)
+    assert.equal(JSON.stringify(state).includes('private'), false)
+    assert.equal(state.images.length, 0)
+  })
+
+  test('keeps data validation and dimensions failures distinct and clears diagnostics on success', async () => {
+    const results = ['', squarePngBase64, portraitPngBase64]
+    const lifecycle = createImageGenerationLifecycle(
+      async () => ({ data: [{ b64_json: results.shift() }] }),
+      () => undefined
+    )
+    for (const code of ['IMAGE_DATA_INVALID', 'IMAGE_SIZE_MISMATCH']) {
+      await lifecycle.generate('fixture', 'portrait')
+      const state = lifecycle.getState()
+      assert.equal(state.status, 'error')
+      if (state.status === 'error') assert.equal(state.diagnostic?.code, code)
+    }
+    assert.equal(await lifecycle.generate('fixture', 'portrait'), true)
+    assert.equal('diagnostic' in lifecycle.getState(), false)
+    lifecycle.dispose()
+  })
+
+  test('drops untrusted exception names and response identifiers from a display failure', async () => {
+    mock.method(crypto, 'randomUUID', () => {
+      throw { name: 'private exception name', message: 'private content' }
+    })
+    const lifecycle = createImageGenerationLifecycle(
+      async () => ({
+        data: [{ b64_json: squarePngBase64 }],
+        diagnosticContext: { requestId: 'sk-private-secret', httpStatus: -1 },
+      }),
+      () => undefined
+    )
+    await lifecycle.generate('private prompt', 'square')
+    const state = lifecycle.getState()
+    assert.equal(state.status, 'error')
+    if (state.status !== 'error') return
+    assert.deepEqual(state.diagnostic, {
+      code: 'IMAGE_DISPLAY_FAILED',
+      requestId: undefined,
+      httpStatus: undefined,
+      errorName: 'UNKNOWN',
+    })
+    assert.equal(JSON.stringify(state).includes('private'), false)
+  })
+
   test('runs a bounded batch sequentially with the original request and saves every image', async () => {
     const first = deferred<ImageGenerationResponse>()
     const saved: string[] = []

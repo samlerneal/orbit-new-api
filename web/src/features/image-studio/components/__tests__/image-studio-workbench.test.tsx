@@ -699,6 +699,32 @@ describe('image studio workbench', () => {
     assert.equal(requests.length, 1)
   })
 
+  test('shows a safe diagnostic and request ID when a received image cannot be decoded', async () => {
+    const requestId = '202612100206079392782958268d9d6gjhr0EC9'
+    const original = globalThis.createImageBitmap
+    globalThis.createImageBitmap = async () => {
+      throw new DOMException('private decoder detail', 'EncodingError')
+    }
+    try {
+      renderWorkbench(async () => ({
+        data: [{ b64_json: squarePngBase64 }],
+        diagnosticContext: { requestId, httpStatus: 200 },
+      }))
+      flushSync(() => setTextareaValue('A local fixture'))
+      await act(async () => generateButton().click())
+      const alert = container.querySelector('[role="alert"]')
+      assert.ok(alert?.textContent?.includes('IMAGE_DECODE_FAILED'))
+      assert.ok(alert?.textContent?.includes(requestId))
+      assert.ok(alert?.textContent?.includes('HTTP 200'))
+      assert.equal(
+        alert?.textContent?.includes('private decoder detail'),
+        false
+      )
+    } finally {
+      globalThis.createImageBitmap = original
+    }
+  })
+
   test('removes the current image from the DOM after the authenticated owner changes', async () => {
     const revoked: string[] = []
     const originalCreateObjectUrl = URL.createObjectURL

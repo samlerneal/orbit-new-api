@@ -1,3 +1,8 @@
+import type {
+  ImageDiagnostic,
+  ImageDiagnosticContext,
+} from './lib/image-diagnostics'
+
 export type ImageAspect = 'square' | 'xiaohongshu' | 'landscape' | 'portrait'
 
 export const imageAspectMetadata: Record<
@@ -32,6 +37,7 @@ export const imageAspectMetadata: Record<
 
 export type ImageGenerationResponse = {
   data?: Array<{ b64_json?: string }>
+  diagnosticContext?: ImageDiagnosticContext
 }
 
 export type GeneratedImage = {
@@ -63,5 +69,10 @@ export type ImageGenerationState = {
       error: null
       generatedImage: GeneratedImage
     }
-  | { status: 'error'; imageUrl: null; error: string }
+  | {
+      status: 'error'
+      imageUrl: null
+      error: string
+      diagnostic?: ImageDiagnostic
+    }
 )

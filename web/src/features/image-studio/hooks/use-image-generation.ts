@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 
 import {
+  imageDiagnosticContext,
+  imageDiagnosticErrorName,
+  ImageRequestError,
+  type ImageDiagnostic,
+  type ImageDiagnosticCode,
+  type ImageDiagnosticContext,
+} from '../lib/image-diagnostics'
+import {
   createImageBlob,
   decodePngDimensions,
   revokeImageObjectUrl,
@@ -84,9 +92,13 @@ export function createImageGenerationLifecycle(
       images,
       total: count,
     })
+    let diagnosticCode: ImageDiagnosticCode = 'IMAGE_NETWORK_ERROR'
+    let diagnosticContext: ImageDiagnosticContext = {}
     try {
       for (let index = 0; index < count; index += 1) {
         if (controller !== activeController) return false
+        diagnosticCode = 'IMAGE_NETWORK_ERROR'
+        diagnosticContext = {}
         const response = await batchRequest(
           prompt,
           aspect,
@@ -94,7 +106,13 @@ export function createImageGenerationLifecycle(
           reference
         )
         if (controller !== activeController) return false
+        diagnosticContext = imageDiagnosticContext(
+          response.diagnosticContext?.requestId,
+          response.diagnosticContext?.httpStatus
+        )
+        diagnosticCode = 'IMAGE_DATA_INVALID'
         const blob = createImageBlob(response.data?.[0]?.b64_json || '')
+        diagnosticCode = 'IMAGE_DECODE_FAILED'
         const dimensions = await decodePngDimensions(blob)
         if (
           controller !== activeController ||
@@ -102,6 +120,7 @@ export function createImageGenerationLifecycle(
         ) {
           return false
         }
+        diagnosticCode = 'IMAGE_SIZE_MISMATCH'
         const expected = imageAspectMetadata[aspect]
         if (
           dimensions.width !== expected.width ||
@@ -109,11 +128,13 @@ export function createImageGenerationLifecycle(
         ) {
           throw new Error('Invalid image response')
         }
+        diagnosticCode = 'IMAGE_DISPLAY_FAILED'
+        const generationId = crypto.randomUUID()
         const imageUrl = URL.createObjectURL(blob)
         const generatedImage = {
           aspect,
           blob,
-          generationId: crypto.randomUUID(),
+          generationId,
           height: dimensions.height,
           imageUrl,
           size: `${dimensions.width}×${dimensions.height} PNG`,
@@ -155,10 +176,24 @@ export function createImageGenerationLifecycle(
         message =
           'The request may still be processing. You can generate again when ready.'
       }
+      let diagnostic: ImageDiagnostic | undefined
+      if (
+        !activeController.signal.aborted &&
+        !(cause instanceof StudioFundingError) &&
+        !(cause instanceof ReferenceImageError)
+      ) {
+        diagnostic = {
+          code: diagnosticCode,
+          ...diagnosticContext,
+          errorName: imageDiagnosticErrorName(cause),
+        }
+        if (cause instanceof ImageRequestError) diagnostic = cause.diagnostic
+      }
       publishState({
         status: 'error',
         imageUrl: null,
         error: message,
+        diagnostic,
         images,
         total: count,
       })
