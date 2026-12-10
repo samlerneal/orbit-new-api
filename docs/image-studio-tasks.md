@@ -37,11 +37,15 @@ services:
       - IMAGE_STUDIO_TASK_DIR=/image-tasks
       - SHUTDOWN_TIMEOUT_SECONDS=630
     volumes:
-      - /opt/orbit/image-task-spool:/image-tasks
+      - image_task_spool:/image-tasks
     stop_grace_period: 660s
+volumes:
+  image_task_spool:
+    external: true
+    name: orbit-image-task-spool
 ```
 
-- 在宿主机预建 `/opt/orbit/image-task-spool`，权限 0700，owner 必须与容器运行用户一致。目录独立于 `/data` 和日常数据库备份。
+- 预建独立 Docker 卷 `orbit-image-task-spool`，挂载目录权限 0700，owner 必须与容器运行用户一致。卷独立于 `/data` 和日常数据库备份，声明为 external 避免 compose 删除。
 - `IMAGE_STUDIO_TASK_DIR` 未设置时任务接口不可用；目录或加密密钥不合规时启动失败。原同步工作室接口在任务功能启用后拒绝外部旧页面调用，避免旧缓存绕过恢复与并发保护。
 - 文件锁保证同一目录只有一个写进程。不得用多个独立暂存目录横向扩容，否则实例级并发不能代表全站并发。
 - 模型任务执行超时为 10 分钟；停止服务至少给足上述宽限期。异常断电/强制杀进程后，未完成任务标记为“结果尚未确认”，不自动生成或承诺续画。
