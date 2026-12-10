@@ -34,6 +34,10 @@ try {
     rsbuildConfig: {
       source: {
         entry: {
+          batch: path.join(
+            webDirectory,
+            'src/features/image-studio/lib/image-batch-storage.ts'
+          ),
           history: path.join(
             webDirectory,
             'src/features/image-studio/lib/image-history.ts'
@@ -50,7 +54,7 @@ try {
       },
       tools: {
         rspack: {
-          output: { library: { name: 'imageHistoryTest', type: 'window' } },
+          output: { library: { name: '[name]Test', type: 'window' } },
         },
       },
     },
@@ -64,16 +68,17 @@ try {
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   await page.route('**/*', (route) => {
-    if (route.request().url() !== 'http://image-history.test/') {
+    if (route.request().url() !== 'https://image-history.test/') {
       return route.abort()
     }
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' })
   })
-  await page.goto('http://image-history.test/')
+  await page.goto('https://image-history.test/')
   await page.addScriptTag({ path: path.join(temporaryDirectory, 'history.js') })
+  await page.addScriptTag({ path: path.join(temporaryDirectory, 'batch.js') })
 
   const results = await page.evaluate(async () => {
-    const history = window.imageHistoryTest
+    const history = window.historyTest
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 1024
     canvas.getContext('2d').fillRect(0, 0, 1024, 1024)
@@ -137,6 +142,34 @@ try {
       IDBObjectStore.prototype.put = originalPut
     }
     const afterStorageFailure = await history.loadImageHistory(47)
+    const lineage = {
+      seriesId: 'editing-series',
+      parentId: 'selected-version',
+      context: [
+        { prompt: 'Keep the red logo', aspect: 'square' },
+        { prompt: 'Blue sky', aspect: 'square' },
+      ],
+    }
+    await history.saveImageHistoryItem({
+      ...item(40, 49),
+      prompt: 'Blue sky',
+      lineage,
+    })
+    await window.batchTest.saveImageBatch(
+      {
+        version: 1,
+        ownerId: 49,
+        device: crypto.randomUUID(),
+        prompt: 'Blue sky',
+        aspect: 'square',
+        total: 2,
+        completedIds: [],
+        fundingRevision: '0',
+        reference: new File([blob], 'reference.png', { type: 'image/png' }),
+        lineage,
+      },
+      49
+    )
     return {
       overTwenty: overTwenty.map((entry) => entry.id),
       largeCount: overHundredMiB.length,
@@ -162,12 +195,32 @@ try {
   await page.reload()
   await page.addScriptTag({ path: path.join(temporaryDirectory, 'history.js') })
   const afterReload = await page.evaluate(async () =>
-    (await window.imageHistoryTest.loadImageHistory(47)).map((item) => item.id)
+    (await window.historyTest.loadImageHistory(47)).map((item) => item.id)
   )
   assert.deepEqual(afterReload, results.deduplicated)
+  await page.addScriptTag({ path: path.join(temporaryDirectory, 'batch.js') })
+  const editingAfterReload = await page.evaluate(async () => {
+    const [image] = await window.historyTest.loadImageHistory(49)
+    const batch = await window.batchTest.loadImageBatch(49)
+    const otherOwner = await window.batchTest.loadImageBatch(50)
+    return {
+      image: image.lineage,
+      batch: batch.lineage,
+      referenceType: batch.reference.type,
+      otherOwner,
+    }
+  })
+  assert.deepEqual(editingAfterReload.image, editingAfterReload.batch)
+  assert.equal(editingAfterReload.image.parentId, 'selected-version')
+  assert.deepEqual(
+    editingAfterReload.image.context.map((turn) => turn.prompt),
+    ['Keep the red logo', 'Blue sky']
+  )
+  assert.equal(editingAfterReload.referenceType, 'image/png')
+  assert.equal(editingAfterReload.otherOwner, null)
   assert.deepEqual(errors, [])
   console.log(
-    'PASS: history survives 20+ images, 100+ MiB, reload, concurrent deduplication, owner isolation and a failed new write; model requests=0'
+    'PASS: history survives 20+ images, 100+ MiB, reload, concurrent deduplication, owner isolation and a failed new write; edit ancestry and pending reference survive reload; model requests=0'
   )
 } finally {
   await browser?.close()

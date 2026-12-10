@@ -6,6 +6,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { Root } from 'react-dom/client'
 
 import type { ImageGenerationRequest } from '../../hooks/use-image-generation'
+import type { ImageContextTurn } from '../../lib/image-edit-context'
 import type { ImageHistoryItem } from '../../lib/image-history'
 
 function crc32(bytes: Uint8Array) {
@@ -241,6 +242,122 @@ after(() => {
 })
 
 describe('image studio workbench', () => {
+  test('Edit carries the selected version and its ancestry; plain upload starts a fresh task', async () => {
+    const calls: Array<{
+      prompt: string
+      reference?: File
+      context?: ImageContextTurn[]
+    }> = []
+    await act(async () =>
+      renderWorkbench(async (prompt, _aspect, _signal, reference, context) => {
+        calls.push({ prompt, reference, context })
+        return { data: [{ b64_json: squarePngBase64 }] }
+      })
+    )
+    await act(async () => setTextareaValue('Keep the red logo'))
+    await act(async () => generateButton().click())
+    assert.equal(container.querySelector('img[alt="Reference image"]'), null)
+    await act(async () => action('Edit image').click())
+    assert.equal(calls.length, 1)
+    assert.ok(container.querySelector('img[alt="Reference image"]'))
+    await act(async () => setTextareaValue('Blue sky'))
+    await act(async () => generateButton().click())
+    assert.deepEqual(calls[1]?.context, [
+      { prompt: 'Keep the red logo', aspect: 'square' },
+    ])
+    assert.ok(calls[1]?.reference)
+    await act(async () => action('Edit image').click())
+    await act(async () => setTextareaValue('Snow'))
+    await act(async () => generateButton().click())
+    assert.deepEqual(
+      calls[2]?.context?.map((turn) => turn.prompt),
+      ['Keep the red logo', 'Blue sky']
+    )
+    await act(async () => action('Edit image').click())
+    const input = container.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement
+    Object.defineProperty(input, 'files', {
+      configurable: true,
+      value: [
+        new File([Buffer.from(squarePngBase64, 'base64')], 'upload.png', {
+          type: 'image/png',
+        }),
+      ],
+    })
+    await act(async () =>
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    )
+    await act(async () => setTextareaValue('A new independent task'))
+    await act(async () => generateButton().click())
+    assert.ok(calls[3]?.reference)
+    assert.equal(calls[3]?.context, undefined)
+  })
+
+  test('viewing another batch version does not replace the reference explicitly selected for editing', async () => {
+    const calls: Array<{ reference?: File; context?: ImageContextTurn[] }> = []
+    await act(async () =>
+      renderWorkbench(async (_prompt, _aspect, _signal, reference, context) => {
+        calls.push({ reference, context })
+        return { data: [{ b64_json: squarePngBase64 }] }
+      })
+    )
+    await act(async () => {
+      setQuantityValue('2')
+      setTextareaValue('Two alternatives')
+    })
+    await act(async () => generateButton().click())
+    await act(async () => action('View image version 1').click())
+    assert.equal(calls.length, 2)
+    assert.equal(container.querySelector('img[alt="Reference image"]'), null)
+    await act(async () => action('Edit image').click())
+    const referenceUrl = container
+      .querySelector('img[alt="Reference image"]')
+      ?.getAttribute('src')
+    await act(async () => action('View image version 2').click())
+    assert.equal(
+      container
+        .querySelector('img[alt="Reference image"]')
+        ?.getAttribute('src'),
+      referenceUrl
+    )
+    await act(async () => {
+      setQuantityValue('1')
+      setTextareaValue('Only edit the chosen image')
+    })
+    await act(async () => generateButton().click())
+    assert.deepEqual(calls[2]?.context, [
+      { prompt: 'Two alternatives', aspect: 'square' },
+    ])
+    assert.ok(calls[2]?.reference)
+  })
+
+  test('changing account during edit reference decoding discards the old reference and context', async () => {
+    await act(async () =>
+      renderWorkbench(async () => ({ data: [{ b64_json: squarePngBase64 }] }))
+    )
+    await act(async () => setTextareaValue('Private image'))
+    await act(async () => generateButton().click())
+    const bitmap = deferred<ImageBitmap>()
+    const original = globalThis.createImageBitmap
+    globalThis.createImageBitmap = () => bitmap.promise
+    try {
+      await act(async () => action('Edit image').click())
+      await act(async () =>
+        useAuthStore
+          .getState()
+          .auth.setUser({ id: 48, role: 1, username: 'other' })
+      )
+      await act(async () =>
+        bitmap.resolve({ width: 1024, height: 1024, close() {} } as ImageBitmap)
+      )
+      assert.equal(container.querySelector('img[alt="Reference image"]'), null)
+      assert.equal(container.querySelector('img[alt="Generated image"]'), null)
+    } finally {
+      globalThis.createImageBitmap = original
+    }
+  })
+
   test('previews one reference locally and sends it only after generate, then removes it for text generation', async () => {
     await act(async () => renderWorkbench())
     const file = new File(
@@ -659,11 +776,11 @@ describe('image studio workbench', () => {
       (container.querySelector('textarea') as HTMLTextAreaElement).value,
       ''
     )
-    assert.ok(action('View batch image 1'))
-    assert.ok(action('View batch image 2'))
-    await act(async () => action('View batch image 1').click())
+    assert.ok(action('View image version 1'))
+    assert.ok(action('View image version 2'))
+    await act(async () => action('View image version 1').click())
     assert.equal(
-      action('View batch image 1').getAttribute('aria-pressed'),
+      action('View image version 1').getAttribute('aria-pressed'),
       'true'
     )
     assert.ok(action('Download image'))

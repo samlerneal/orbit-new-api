@@ -9,6 +9,7 @@ import {
   imageDiagnosticContext,
   ImageRequestError,
 } from './lib/image-diagnostics'
+import type { ImageContextTurn } from './lib/image-edit-context'
 import {
   safeStudioError,
   StudioFundingError,
@@ -48,7 +49,8 @@ export async function generateImage(
   aspect: ImageAspect,
   signal: AbortSignal,
   fundingRevision: string,
-  reference?: File
+  reference?: File,
+  context?: ImageContextTurn[]
 ): Promise<ImageGenerationResponse> {
   await prepareImageStudioRequest(signal)
 
@@ -67,6 +69,7 @@ export async function generateImage(
     body.append('prompt', prompt)
     body.append('aspect', aspect)
     body.append('image', reference)
+    if (context?.length) body.append('context', JSON.stringify(context))
     // The browser supplies the multipart boundary; never inherit JSON encoding.
     config.headers = { ...config.headers, 'Content-Type': undefined }
   }

@@ -145,7 +145,7 @@ describe('image generation request lifecycle', () => {
   })
 
   test('drops untrusted exception names and response identifiers from a display failure', async () => {
-    mock.method(crypto, 'randomUUID', () => {
+    mock.method(URL, 'createObjectURL', () => {
       throw { name: 'private exception name', message: 'private content' }
     })
     const lifecycle = createImageGenerationLifecycle(

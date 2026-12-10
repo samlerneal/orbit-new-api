@@ -23,7 +23,7 @@ const imageStudioReferenceMaxEdge = 4096
 // Parse a bounded, single-image form in memory. Never trust client filenames,
 // MIME types or pricing parameters, and never fetch client-supplied URLs.
 func normalizeImageStudioEdit(c *gin.Context) error {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, imageStudioReferenceMaxBytes+64*1024)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, imageStudioReferenceMaxBytes+imageStudioContextMaxBytes+64*1024)
 	reader, err := c.Request.MultipartReader()
 	if err != nil {
 		return errors.New("invalid image form")
@@ -35,7 +35,7 @@ func normalizeImageStudioEdit(c *gin.Context) error {
 		if err == io.EOF {
 			break
 		}
-		if err != nil || count >= 3 {
+		if err != nil || count >= 4 {
 			return errors.New("invalid image form")
 		}
 		name := part.FormName()
@@ -45,10 +45,13 @@ func normalizeImageStudioEdit(c *gin.Context) error {
 				return errors.New("one reference image is required")
 			}
 			limit = imageStudioReferenceMaxBytes
-		} else if (name != "prompt" && name != "aspect") || part.FileName() != "" {
+		} else if (name != "prompt" && name != "aspect" && name != "context") || part.FileName() != "" {
 			return errors.New("unsupported image field")
 		} else if _, exists := fields[name]; exists {
 			return errors.New("duplicate image field")
+		}
+		if name == "context" {
+			limit = imageStudioContextMaxBytes
 		}
 		data, err := io.ReadAll(io.LimitReader(part, limit+1))
 		if err != nil || int64(len(data)) > limit {
@@ -74,6 +77,10 @@ func normalizeImageStudioEdit(c *gin.Context) error {
 		return errors.New("invalid reference image")
 	}
 	spec, err := imageStudioSpecification(c, fields["prompt"], fields["aspect"])
+	if err != nil {
+		return err
+	}
+	spec.Prompt, err = imageStudioEditPrompt(fields["prompt"], fields["aspect"], fields["context"])
 	if err != nil {
 		return err
 	}

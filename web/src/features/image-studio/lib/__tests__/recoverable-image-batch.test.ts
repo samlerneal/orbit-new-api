@@ -8,6 +8,7 @@ import type {
   ImageBatchCheckpoint,
   ImageTaskReceipt,
 } from '../image-batch-storage'
+import { imageEditSource, type ImageContextTurn } from '../image-edit-context'
 import type { ImageHistoryItem } from '../image-history'
 import {
   createRecoverableImageBatch,
@@ -144,6 +145,79 @@ function fixture() {
     },
   }
 }
+
+test('restored editing batch keeps its selected branch and gives sibling results identical ancestry', async () => {
+  const f = fixture()
+  const file = new File([Buffer.from(png, 'base64')], 'reference.png', {
+    type: 'image/png',
+  })
+  const source = imageEditSource(
+    {
+      id: 'selected-old-version',
+      ownerId: 7,
+      prompt: 'red logo',
+      aspect: 'square',
+    },
+    7
+  )
+  const contexts: Array<ImageContextTurn[] | undefined> = []
+  f.dependencies.submit = async (
+    id,
+    _device,
+    _prompt,
+    _aspect,
+    _revision,
+    _signal,
+    reference,
+    context
+  ) => {
+    assert.equal(reference?.size, file.size)
+    contexts.push(context)
+    f.events.push(`submit:${id}`)
+  }
+  const first = createRecoverableImageBatch(
+    f.scope,
+    () => undefined,
+    async (image, prompt) => {
+      const saved = await f.saveImage(image, prompt)
+      f.setVisible(false)
+      return saved
+    },
+    f.dependencies
+  )
+  assert.equal(
+    await first.generate('blue sky', 'square', file, 2, source),
+    false
+  )
+  assert.equal(f.history.length, 1)
+  assert.equal(f.record?.lineage?.parentId, 'selected-old-version')
+  first.dispose()
+  f.setVisible(true)
+  const restored = createRecoverableImageBatch(
+    f.scope,
+    () => undefined,
+    f.saveImage,
+    f.dependencies
+  )
+  await restored.recover()
+  assert.equal(contexts.length, 1)
+  assert.equal(await restored.resume(), true)
+  assert.deepEqual(contexts, [source.context, source.context])
+  assert.equal(f.history.length, 2)
+  assert.deepEqual(f.history[0]?.lineage, f.history[1]?.lineage)
+  assert.deepEqual(
+    f.history[0]?.lineage?.context.map((turn) => turn.prompt),
+    ['red logo', 'blue sky']
+  )
+  const firstResult = f.history[0]
+  assert.ok(firstResult)
+  const child = imageEditSource(firstResult, 7)
+  assert.deepEqual(
+    child.context.map((turn) => turn.prompt),
+    ['red logo', 'blue sky']
+  )
+  restored.dispose()
+})
 
 test('background during image two restores its result but never submits image three until Continue', async () => {
   const f = fixture()

@@ -68,6 +68,7 @@ export function useImageHistory() {
         return false
       }
       const item: ImageHistoryItem = {
+        lineage: generatedImage.lineage,
         blob: generatedImage.blob,
         aspect: generatedImage.aspect,
         createdAt: Date.now(),

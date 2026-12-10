@@ -1,4 +1,5 @@
 import { imageAspectMetadata, type ImageAspect } from '../types'
+import type { ImageLineage } from './image-edit-context'
 import { decodePngDimensions, maxImageBytes } from './image-generation'
 
 export const IMAGE_HISTORY_DATABASE = 'orbit-image-history'
@@ -7,6 +8,7 @@ const IMAGE_HISTORY_OWNER_STORE = 'owners'
 export const IMAGE_HISTORY_OPEN_TIMEOUT_MS = 3_000
 
 export type ImageHistoryItem = {
+  lineage?: ImageLineage
   aspect: ImageAspect
   blob: Blob
   createdAt: number

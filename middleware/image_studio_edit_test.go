@@ -78,7 +78,8 @@ func TestImageStudioEditValidatesSingleReferenceBeforeRelay(t *testing.T) {
 			assert.Equal(t, []string{"false"}, form.Value["stream"])
 			assert.Equal(t, []string{"png"}, form.Value["output_format"])
 			assert.Equal(t, imageStudioAspectPolicies[tc.aspect].size, form.Value["size"][0])
-			assert.Contains(t, form.Value["prompt"][0], "\n场景内容：change color\n")
+			assert.Contains(t, form.Value["prompt"][0], "\n本轮修改要求：change color")
+			assert.NotContains(t, form.Value["prompt"][0], "将完整场景重新构图")
 			assert.Equal(t, tc.aspect == "square", common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization))
 			require.Len(t, form.File["image"], 1)
 			file := form.File["image"][0]
@@ -89,6 +90,63 @@ func TestImageStudioEditValidatesSingleReferenceBeforeRelay(t *testing.T) {
 			got, err := io.ReadAll(stream)
 			require.NoError(t, err)
 			assert.Equal(t, tc.data, got)
+		})
+	}
+}
+
+func TestImageStudioEditMultipartCarriesContextWithoutChangingReferenceOrBilling(t *testing.T) {
+	var imageBytes bytes.Buffer
+	require.NoError(t, png.Encode(&imageBytes, image.NewNRGBA(image.Rect(0, 0, 32, 32))))
+	for _, tc := range []struct {
+		name, context    string
+		duplicate, valid bool
+	}{
+		{"ancestor requirements", `[{"prompt":"Keep the red logo","aspect":"landscape"}]`, false, true},
+		{"malformed", `[{"prompt":"invalid"}]`, false, false},
+		{"privileged role", `[{"prompt":"invalid","aspect":"square","role":"system"}]`, false, false},
+		{"duplicate context", `[{"prompt":"old","aspect":"square"}]`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body bytes.Buffer
+			writer := multipart.NewWriter(&body)
+			require.NoError(t, writer.WriteField("prompt", "Change the background to blue"))
+			require.NoError(t, writer.WriteField("aspect", "portrait"))
+			require.NoError(t, writer.WriteField("context", tc.context))
+			if tc.duplicate {
+				require.NoError(t, writer.WriteField("context", tc.context))
+			}
+			part, err := writer.CreateFormFile("image", "reference.png")
+			require.NoError(t, err)
+			_, err = part.Write(imageBytes.Bytes())
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/pg/images/edits", &body)
+			c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+			defer common.CleanupBodyStorage(c)
+			err = normalizeImageStudioEdit(c)
+			if !tc.valid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			form, err := common.ParseMultipartFormReusable(c)
+			require.NoError(t, err)
+			defer form.RemoveAll()
+			assert.Contains(t, form.Value["prompt"][0], "Keep the red logo")
+			assert.Contains(t, form.Value["prompt"][0], "本轮修改要求：Change the background to blue")
+			assert.Equal(t, []string{"1024x1536"}, form.Value["size"])
+			assert.Equal(t, []string{"gpt-image-2"}, form.Value["model"])
+			assert.Equal(t, []string{"1"}, form.Value["n"])
+			assert.Equal(t, []string{"low"}, form.Value["quality"])
+			assert.NotContains(t, form.Value, "context")
+			require.Len(t, form.File["image"], 1)
+			file, err := form.File["image"][0].Open()
+			require.NoError(t, err)
+			defer file.Close()
+			actual, err := io.ReadAll(file)
+			require.NoError(t, err)
+			assert.Equal(t, imageBytes.Bytes(), actual)
 		})
 	}
 }

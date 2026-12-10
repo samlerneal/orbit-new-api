@@ -7,6 +7,7 @@ import {
   Clock01Icon,
   Delete02Icon,
   Download01Icon,
+  Edit02Icon,
   Image01Icon,
   Key01Icon,
   Refresh01Icon,
@@ -56,6 +57,7 @@ import {
 } from '../hooks/use-image-generation'
 import { useImageHistory } from '../hooks/use-image-history'
 import { useReferenceImage } from '../hooks/use-reference-image'
+import { imageSeriesCovers, imageSeriesId } from '../lib/image-edit-context'
 import type { ImageHistoryItem } from '../lib/image-history'
 import { studioAspects } from '../lib/studio-aspects'
 import { MAX_IMAGE_BATCH_COUNT, type ImageAspect } from '../types'
@@ -108,6 +110,10 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   const quantityErrorId = useId()
   const [quantity, setQuantity] = useState('1')
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null)
+  const [activeSeriesId, setActiveSeriesId] = useState<string | null>(null)
+  const viewRevision = useRef(0)
+  const generationViewRevision = useRef(0)
+  const promptInput = useRef<HTMLTextAreaElement>(null)
   const promptRevision = useRef(0)
   const [prompt, setPrompt] = useState('')
   const [submittedPrompt, setSubmittedPrompt] = useState('')
@@ -150,7 +156,11 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
         return false
       }
       setCurrentImageOwnerId(owner)
-      setSelectedHistoryId(null)
+      if (viewRevision.current === generationViewRevision.current) {
+        setSelectedHistoryId(null)
+        setSelectedBatchId(null)
+        setActiveSeriesId(image.lineage?.seriesId ?? null)
+      }
       return addGeneratedImage(image, generatedPrompt)
     },
     [addGeneratedImage, props.recoverable, authOwnerId]
@@ -214,6 +224,32 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     selected ??
     history.find((item) => item.generationId === currentImage?.generationId)
   const displayedPrompt = displayedRecord?.prompt ?? submittedPrompt
+  const seriesId = selected
+    ? imageSeriesId(selected)
+    : (currentImage?.lineage?.seriesId ?? activeSeriesId)
+  const versions = [
+    ...history
+      .filter((item) => imageSeriesId(item) === seriesId)
+      .reverse()
+      .map((item) => ({
+        id: item.id,
+        generationId: item.generationId,
+        url: historyUrls[item.id],
+        saved: true,
+      })),
+    ...batchImages
+      .filter(
+        (image) =>
+          image.lineage?.seriesId === seriesId &&
+          !history.some((item) => item.generationId === image.generationId)
+      )
+      .map((image) => ({
+        id: image.generationId,
+        generationId: image.generationId,
+        url: image.imageUrl,
+        saved: false,
+      })),
+  ]
   const isGenerating = state.status === 'generating'
   const promptLength = [...prompt.trim()].length
   const promptValid = promptLength > 0 && promptLength <= 4000
@@ -227,12 +263,14 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     studioAspects.find((option) => option.value === aspect)?.ratio ?? '1:1'
 
   const selectHistory = (id: string) => {
+    viewRevision.current += 1
     setSelectedHistoryId(id)
     setGalleryOpen(false)
   }
   const startNew = () => {
     if (isGenerating || state.status === 'paused') return
     setSelectedHistoryId(null)
+    setActiveSeriesId(null)
     setGalleryOpen(false)
     setPrompt('')
     promptRevision.current += 1
@@ -258,7 +296,10 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     generationOwnerRef.current = authOwnerId
     setCurrentImageOwnerId(null)
     setSelectedBatchId(null)
-    setSelectedHistoryId(null)
+    const source = referenceImage.reference?.source
+    setSelectedHistoryId(source?.parentId ?? null)
+    setActiveSeriesId(source?.seriesId ?? null)
+    generationViewRevision.current = ++viewRevision.current
     setGalleryOpen(false)
     setSubmittedPrompt(prompt)
     const submittedRevision = promptRevision.current
@@ -266,7 +307,8 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
       prompt,
       aspect,
       referenceImage.reference?.file,
-      count
+      count,
+      source
     )
     const auth = useAuthStore.getState().auth
     if (
@@ -280,11 +322,14 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     referenceImage.clear()
   }
   const historyProps = {
-    history,
+    history: imageSeriesCovers(history),
     historyUrls,
     onRemove: setDeleteId,
     onSelect: selectHistory,
-    selectedHistoryId,
+    selectedHistoryId:
+      imageSeriesCovers(history).find(
+        (item) => imageSeriesId(item) === seriesId
+      )?.id ?? null,
   }
 
   return (
@@ -405,26 +450,36 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                       )}
                     </div>
                   ) : null}
-                  {batchImages.length > 1 && !selected && (
+                  {versions.length > 1 && (
                     <div
                       className='flex flex-wrap justify-center gap-2'
                       aria-label={t('Batch images')}
                     >
-                      {batchImages.map((image, index) => (
+                      {versions.map((image, index) => (
                         <Button
-                          key={image.generationId}
+                          key={image.id}
                           variant='outline'
                           className='aria-pressed:border-primary aria-pressed:bg-primary/10 size-20 p-1'
-                          aria-label={t('View batch image {{number}}', {
+                          aria-label={t('View image version {{number}}', {
                             number: index + 1,
                           })}
                           aria-pressed={
-                            currentImage?.generationId === image.generationId
+                            selected
+                              ? selected.id === image.id
+                              : currentImage?.generationId ===
+                                image.generationId
                           }
-                          onClick={() => setSelectedBatchId(image.generationId)}
+                          onClick={() => {
+                            viewRevision.current += 1
+                            if (image.saved) setSelectedHistoryId(image.id)
+                            else {
+                              setSelectedHistoryId(null)
+                              setSelectedBatchId(image.generationId ?? null)
+                            }
+                          }}
                         >
                           <img
-                            src={image.imageUrl}
+                            src={image.url}
                             alt=''
                             className='size-full rounded object-contain'
                           />
@@ -445,6 +500,42 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                         {metadata.width} × {metadata.height} · PNG
                       </p>
                       <div className='flex gap-2'>
+                        <StudioIconAction
+                          label={t('Edit image')}
+                          icon={Edit02Icon}
+                          unavailable={
+                            isGenerating ||
+                            state.status === 'paused' ||
+                            referenceImage.pending ||
+                            authOwnerId === null
+                          }
+                          onClick={async () => {
+                            if (authOwnerId === null) return
+                            const image =
+                              displayedRecord ??
+                              (currentImage
+                                ? {
+                                    ...currentImage,
+                                    id: `image-${currentImage.generationId}`,
+                                    ownerId: authOwnerId,
+                                    prompt: displayedPrompt,
+                                  }
+                                : undefined)
+                            if (
+                              image &&
+                              (await referenceImage.selectVersion(image))
+                            ) {
+                              // The retired 3:4 preset remains readable history,
+                              // but a new edit uses an available output preset.
+                              setAspect(
+                                image.aspect === 'xiaohongshu'
+                                  ? 'portrait'
+                                  : image.aspect
+                              )
+                              promptInput.current?.focus()
+                            }
+                          }}
+                        />
                         <StudioIconAction
                           label={t('Reuse prompt and settings')}
                           icon={Refresh01Icon}
@@ -617,6 +708,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                 </span>
               </div>
               <textarea
+                ref={promptInput}
                 id={promptId}
                 value={prompt}
                 onChange={(event) => {

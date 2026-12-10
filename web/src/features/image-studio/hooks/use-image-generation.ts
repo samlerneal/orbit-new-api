@@ -9,6 +9,12 @@ import {
   type ImageDiagnosticContext,
 } from '../lib/image-diagnostics'
 import {
+  createImageLineage,
+  imageContextError,
+  type ImageContextTurn,
+  type ImageEditSource,
+} from '../lib/image-edit-context'
+import {
   createImageBlob,
   decodePngDimensions,
   revokeImageObjectUrl,
@@ -40,7 +46,8 @@ export type ImageGenerationRequest = (
   prompt: string,
   aspect: ImageAspect,
   signal: AbortSignal,
-  reference?: File
+  reference?: File,
+  context?: ImageContextTurn[]
 ) => Promise<ImageGenerationResponse>
 
 export type ImageGenerationSuccessHandler = (
@@ -73,7 +80,8 @@ export function createImageGenerationLifecycle(
     prompt: string,
     aspect: ImageAspect,
     reference?: File,
-    count = 1
+    count = 1,
+    source?: ImageEditSource
   ) => {
     if (controller) return false
     if (
@@ -99,6 +107,13 @@ export function createImageGenerationLifecycle(
     let diagnosticCode: ImageDiagnosticCode = 'IMAGE_NETWORK_ERROR'
     let diagnosticContext: ImageDiagnosticContext = {}
     try {
+      if (source && !reference) throw new Error(imageContextError)
+      const lineage = createImageLineage(
+        prompt,
+        aspect,
+        crypto.randomUUID(),
+        source
+      )
       for (let index = 0; index < count; index += 1) {
         if (controller !== activeController) return false
         diagnosticCode = 'IMAGE_NETWORK_ERROR'
@@ -107,7 +122,8 @@ export function createImageGenerationLifecycle(
           prompt,
           aspect,
           activeController.signal,
-          reference
+          reference,
+          source?.context
         )
         if (controller !== activeController) return false
         diagnosticContext = imageDiagnosticContext(
@@ -136,6 +152,7 @@ export function createImageGenerationLifecycle(
         const generationId = crypto.randomUUID()
         const imageUrl = URL.createObjectURL(blob)
         const generatedImage = {
+          lineage,
           aspect,
           blob,
           generationId,
@@ -170,6 +187,9 @@ export function createImageGenerationLifecycle(
     } catch (cause) {
       if (controller !== activeController) return false
       let message = 'We could not generate that image. Please try again later.'
+      if (cause instanceof Error && cause.message === imageContextError) {
+        message = imageContextError
+      }
       if (
         cause instanceof StudioFundingError ||
         cause instanceof ReferenceImageError

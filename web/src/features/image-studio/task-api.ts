@@ -4,6 +4,7 @@ import { api, type ApiRequestConfig } from '@/lib/api'
 
 import { prepareImageStudioRequest } from './api'
 import { imageDiagnosticContext } from './lib/image-diagnostics'
+import type { ImageContextTurn } from './lib/image-edit-context'
 import type { ImageAspect, ImageGenerationResponse } from './types'
 
 export type ImageTaskStatus = {
@@ -49,7 +50,8 @@ export async function submitImageTask(
   aspect: ImageAspect,
   fundingRevision: string,
   signal: AbortSignal,
-  reference?: File
+  reference?: File,
+  context?: ImageContextTurn[]
 ): Promise<void> {
   const config = await imageTaskRequest(device, signal)
   config.headers = {
@@ -66,6 +68,7 @@ export async function submitImageTask(
     body.append('prompt', prompt)
     body.append('aspect', aspect)
     body.append('image', reference)
+    if (context?.length) body.append('context', JSON.stringify(context))
     config.headers = { ...config.headers, 'Content-Type': undefined }
   }
   // Never retry a submission, even when the HTTP acknowledgement is lost.

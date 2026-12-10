@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import {
+  imageContextError,
+  imageEditSource,
+  type ImageEditSource,
+} from '../lib/image-edit-context'
+
 export const referenceImageErrorMessage =
   'Choose one valid PNG, JPEG or WebP image, up to 10 MB and 4096 pixels per side.'
 
@@ -10,6 +16,7 @@ export function useReferenceImage(ownerId: number | null) {
     file: File
     url: string
     ownerId: number
+    source?: ImageEditSource
   } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
@@ -38,7 +45,7 @@ export function useReferenceImage(ownerId: number | null) {
     [reference]
   )
 
-  const select = async (files: File[]) => {
+  const select = async (files: File[], source?: ImageEditSource) => {
     const currentRevision = ++revision.current
     setReference(null)
     setError(null)
@@ -67,15 +74,34 @@ export function useReferenceImage(ownerId: number | null) {
         ownerId === null ||
         owner.current !== ownerId
       ) {
-        return
+        return false
       }
-      setReference({ file, url: URL.createObjectURL(file), ownerId })
+      setReference({ file, url: URL.createObjectURL(file), ownerId, source })
+      return true
     } catch {
       if (currentRevision === revision.current) {
         setError(referenceImageErrorMessage)
       }
+      return false
     } finally {
       if (currentRevision === revision.current) setPending(false)
+    }
+  }
+
+  const selectVersion = async (
+    image: Parameters<typeof imageEditSource>[0] & { blob: Blob }
+  ) => {
+    try {
+      if (ownerId === null) throw new Error(imageContextError)
+      const source = imageEditSource(image, ownerId)
+      return await select(
+        [new File([image.blob], 'reference.png', { type: image.blob.type })],
+        source
+      )
+    } catch {
+      clear()
+      setError(imageContextError)
+      return false
     }
   }
 
@@ -85,5 +111,6 @@ export function useReferenceImage(ownerId: number | null) {
     pending,
     clear,
     select,
+    selectVersion,
   }
 }

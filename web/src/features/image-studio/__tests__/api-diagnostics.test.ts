@@ -154,6 +154,62 @@ test('does not send an image when refreshing the login session fails', async () 
   }
 })
 
+test('image edit clients send ancestry only with an explicit reference, never as roles or account data', async () => {
+  const { submitImageTask } = await import('../task-api')
+  const context = [{ prompt: 'Keep the red logo', aspect: 'square' as const }]
+  const reference = new File(['fixture'], 'reference.png', {
+    type: 'image/png',
+  })
+  const calls: InternalAxiosRequestConfig[] = []
+  api.defaults.adapter = async (config) => {
+    calls.push(config)
+    return {
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: { data: [] },
+    }
+  }
+  const signal = new AbortController().signal
+  await generateImage('blue sky', 'portrait', signal, '0', reference, context)
+  await submitImageTask(
+    'fixture-task',
+    'fixture-browser',
+    'blue sky',
+    'portrait',
+    '0',
+    signal,
+    reference,
+    context
+  )
+  await submitImageTask(
+    'upload-task',
+    'fixture-browser',
+    'fresh upload',
+    'square',
+    '0',
+    signal,
+    reference
+  )
+  assert.equal(calls.length, 3)
+  assert.equal(calls[0]?.url, '/pg/images/edits')
+  assert.equal(calls[1]?.url, '/pg/image-tasks/edits')
+  for (const call of calls.slice(0, 2)) {
+    assert.ok(call.data instanceof FormData)
+    assert.equal(call.data.get('context'), JSON.stringify(context))
+    assert.equal(call.data.get('prompt'), 'blue sky')
+    assert.equal(call.data.get('aspect'), 'portrait')
+    assert.deepEqual([...call.data.keys()].sort(), [
+      'aspect',
+      'context',
+      'image',
+      'prompt',
+    ])
+  }
+  assert.equal(calls[2]?.data.has('context'), false)
+})
+
 test('cancelling during authentication renewal prevents the image from being sent', async () => {
   authStore.getState().auth.setBundle(authBundle(-1))
   const started = deferred<void>()

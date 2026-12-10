@@ -3,6 +3,7 @@ import {
   MAX_IMAGE_BATCH_COUNT,
   type ImageAspect,
 } from '../types'
+import { isImageLineage, type ImageLineage } from './image-edit-context'
 
 export type ImageBatchCheckpoint = {
   version: 1
@@ -16,6 +17,7 @@ export type ImageBatchCheckpoint = {
   fundingRevision: string
   reference?: File
   ended?: boolean
+  lineage?: ImageLineage
 }
 
 export type ImageTaskReceipt = {
@@ -77,6 +79,11 @@ export async function loadImageBatch(
         if (
           record &&
           (record.version !== 1 ||
+            (record.lineage !== undefined && !isImageLineage(record.lineage)) ||
+            (record.lineage !== undefined &&
+              (record.lineage.context.at(-1)?.prompt !== record.prompt ||
+                record.lineage.context.at(-1)?.aspect !== record.aspect)) ||
+            (record.lineage?.parentId !== undefined && !record.reference) ||
             record.ownerId !== ownerId ||
             !devicePattern.test(record.device) ||
             typeof record.prompt !== 'string' ||

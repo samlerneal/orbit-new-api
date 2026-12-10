@@ -2,6 +2,7 @@ import type {
   ImageDiagnostic,
   ImageDiagnosticContext,
 } from './lib/image-diagnostics'
+import type { ImageLineage } from './lib/image-edit-context'
 
 export type ImageAspect = 'square' | 'xiaohongshu' | 'landscape' | 'portrait'
 
@@ -42,6 +43,7 @@ export type ImageGenerationResponse = {
 }
 
 export type GeneratedImage = {
+  lineage?: ImageLineage
   aspect: ImageAspect
   blob: Blob
   generationId: string

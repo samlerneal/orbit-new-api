@@ -21,6 +21,11 @@ import {
   type ImageBatchCheckpoint,
 } from './image-batch-storage'
 import {
+  createImageLineage,
+  imageContextError,
+  type ImageEditSource,
+} from './image-edit-context'
+import {
   createImageBlob,
   decodePngDimensions,
   revokeImageObjectUrl,
@@ -184,6 +189,7 @@ export function createRecoverableImageBatch(
       throw new Error('Image dimensions did not match the requested size.')
     }
     const image: GeneratedImage = {
+      lineage: record.lineage,
       ...dimensions,
       aspect: record.aspect,
       blob,
@@ -313,7 +319,10 @@ export function createRecoverableImageBatch(
         record.aspect,
         record.fundingRevision,
         run.signal,
-        record.reference
+        record.reference,
+        record.lineage?.parentId
+          ? record.lineage.context.slice(0, -1)
+          : undefined
       )
       // The next iteration only receives this task. A lost acknowledgement
       // leaves pendingId intact; neither restore nor Continue resubmits it.
@@ -340,6 +349,7 @@ export function createRecoverableImageBatch(
     } catch (error) {
       if (active(run, owner)) {
         const allowed = new Set([
+          imageContextError,
           'Browser task storage is unavailable. No image request was sent.',
           'An image batch is active in another tab.',
           'The image is still available on the server because browser history could not be written.',
@@ -450,7 +460,8 @@ export function createRecoverableImageBatch(
       prompt: string,
       aspect: ImageAspect,
       reference?: File,
-      total = 1
+      total = 1,
+      source?: ImageEditSource
     ) =>
       perform(async (run, owner) => {
         if (
@@ -468,8 +479,16 @@ export function createRecoverableImageBatch(
           paused()
           return false
         }
+        if (source && !reference) throw new Error(imageContextError)
+        const lineage = createImageLineage(
+          prompt,
+          aspect,
+          crypto.randomUUID(),
+          source
+        )
         clearImages()
         checkpoint = {
+          lineage,
           version: 1,
           ownerId: owner,
           device: dependencies.device(),
