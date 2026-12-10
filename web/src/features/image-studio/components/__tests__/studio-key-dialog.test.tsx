@@ -248,7 +248,21 @@ test('API client keeps dashboard authentication and never places the entered Key
     revision: unknown
   }> = []
   useAuthStore.setState((state) => ({
-    auth: { ...state.auth, accessToken: 'dashboard-actor-token' },
+    auth: {
+      ...state.auth,
+      accessToken: 'dashboard-actor-token',
+      accessExpiresAt: Math.floor(Date.now() / 1000) + 900,
+      session: {
+        sid: 'fixture-session',
+        current: true,
+        login_method: 'password',
+        ip: '',
+        user_agent: '',
+        created_at: 1,
+        last_active_at: 1,
+        expires_at: Math.floor(Date.now() / 1000) + 86400,
+      },
+    },
   }))
   api.defaults.adapter = async (config) => {
     observed.push({

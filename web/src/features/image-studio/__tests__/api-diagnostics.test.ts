@@ -1,22 +1,250 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { after, afterEach, before, beforeEach, test } from 'node:test'
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import type { AxiosAdapter, InternalAxiosRequestConfig } from 'axios'
+
+import type { AuthBundle } from '@/stores/auth-store'
 
 let api: typeof import('@/lib/api').api
 let generateImage: typeof import('../api').generateImage
 let originalAdapter: typeof api.defaults.adapter
+let authStore: typeof import('@/stores/auth-store').useAuthStore
+let refreshRequest: AxiosAdapter
+const originalBroadcastChannel = globalThis.BroadcastChannel
+
+function authBundle(expiresIn = 900): AuthBundle {
+  const now = Math.floor(Date.now() / 1000)
+  return {
+    access_token: 'fixture-access',
+    token_type: 'Bearer',
+    access_expires_at: now + expiresIn,
+    user: { id: 1, username: 'fixture', role: 1 },
+    session: {
+      sid: 'fixture-session',
+      current: true,
+      login_method: 'password',
+      ip: '',
+      user_agent: '',
+      created_at: now,
+      last_active_at: now,
+      expires_at: now + 86400,
+    },
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
 
 before(async () => {
   GlobalRegistrator.register({ url: 'https://localhost/image-studio' })
+  // Exercise the browser storage fallback without leaving a Node channel open.
+  Object.defineProperty(globalThis, 'BroadcastChannel', {
+    configurable: true,
+    value: undefined,
+  })
+  const { default: axios } = await import('axios')
+  const originalDefault = axios.defaults.adapter
+  axios.defaults.adapter = (config) => refreshRequest(config)
   ;({ api } = await import('@/lib/api'))
   ;({ generateImage } = await import('../api'))
+  ;({ useAuthStore: authStore } = await import('@/stores/auth-store'))
+  axios.defaults.adapter = originalDefault
   originalAdapter = api.defaults.adapter
+})
+beforeEach(() => {
+  authStore.getState().auth.setBundle(authBundle())
+  refreshRequest = async () => {
+    throw new Error('Unexpected auth refresh')
+  }
 })
 afterEach(() => {
   api.defaults.adapter = originalAdapter
+  authStore.getState().auth.reset()
 })
-after(() => GlobalRegistrator.unregister())
+
+test('renews an expired or expiring session before each paid image request without replaying it', async () => {
+  for (const reference of [
+    undefined,
+    new File(['fixture'], 'reference.png', { type: 'image/png' }),
+  ]) {
+    authStore.getState().auth.setBundle(authBundle(reference ? 30 : -1))
+    const events: string[] = []
+    const imageConfigs: InternalAxiosRequestConfig[] = []
+    refreshRequest = async (config) => {
+      events.push('refresh')
+      assert.equal(config.url, '/api/user/auth/refresh')
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: {
+          success: true,
+          data: { ...authBundle(), access_token: 'fixture-renewed' },
+        },
+      }
+    }
+    api.defaults.adapter = async (config) => {
+      events.push('image')
+      imageConfigs.push(config)
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: { data: [] },
+      }
+    }
+    await generateImage(
+      'fixture',
+      'portrait',
+      new AbortController().signal,
+      'revision-fixture',
+      reference
+    )
+    assert.deepEqual(events, ['refresh', 'image'])
+    assert.equal(imageConfigs.length, 1)
+    const config = imageConfigs[0]
+    assert.ok(config)
+    assert.equal(config.headers.Authorization, 'Bearer fixture-renewed')
+    assert.equal(config.skipAuthRefresh, true)
+    assert.equal(
+      config.url,
+      reference ? '/pg/images/edits' : '/pg/images/generations'
+    )
+    assert.equal(
+      config.headers['X-Image-Studio-Funding-Revision'],
+      'revision-fixture'
+    )
+    if (reference) assert.equal(config.data instanceof FormData, true)
+  }
+})
+
+test('does not send an image when refreshing the login session fails', async () => {
+  for (const status of [401, 503]) {
+    authStore.getState().auth.setBundle(authBundle(-1))
+    refreshRequest = async (config) => ({
+      config,
+      status,
+      statusText: 'Failed',
+      headers: {},
+      data: { success: false },
+    })
+    let imageRequests = 0
+    api.defaults.adapter = async () => {
+      imageRequests += 1
+      throw new Error('Unexpected image request')
+    }
+    await assert.rejects(
+      generateImage('fixture', 'portrait', new AbortController().signal, '0'),
+      {
+        message:
+          status === 401
+            ? 'Please sign in again to use the image studio.'
+            : 'Network connection failed or server not responding',
+      }
+    )
+    assert.equal(imageRequests, 0)
+  }
+})
+
+test('cancelling during authentication renewal prevents the image from being sent', async () => {
+  authStore.getState().auth.setBundle(authBundle(-1))
+  const started = deferred<void>()
+  const release = deferred<void>()
+  refreshRequest = async (config) => {
+    started.resolve()
+    await release.promise
+    return {
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: { success: true, data: authBundle() },
+    }
+  }
+  let imageRequests = 0
+  api.defaults.adapter = async () => {
+    imageRequests += 1
+    throw new Error('Unexpected image request')
+  }
+  const controller = new AbortController()
+  const pending = generateImage('fixture', 'portrait', controller.signal, '0')
+  await started.promise
+  controller.abort()
+  release.resolve()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(imageRequests, 0)
+})
+
+test('does not charge a different account or login session returned during renewal', async () => {
+  for (const changed of ['account', 'session']) {
+    authStore.getState().auth.setBundle(authBundle(-1))
+    const bundle = authBundle()
+    if (changed === 'account') bundle.user = { ...bundle.user, id: 2 }
+    else bundle.session = { ...bundle.session, sid: 'different-session' }
+    refreshRequest = async (config) => ({
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: { success: true, data: bundle },
+    })
+    let imageRequests = 0
+    api.defaults.adapter = async () => {
+      imageRequests += 1
+      throw new Error('Unexpected image request')
+    }
+    await assert.rejects(
+      generateImage('fixture', 'portrait', new AbortController().signal, '0'),
+      {
+        message: 'Please sign in again to use the image studio.',
+      }
+    )
+    assert.equal(imageRequests, 0)
+  }
+})
+
+test('explains a server-side login rejection without refreshing and replaying the paid POST', async () => {
+  let imageRequests = 0
+  let refreshes = 0
+  refreshRequest = async () => {
+    refreshes += 1
+    throw new Error('Unexpected auth refresh')
+  }
+  api.defaults.adapter = async (config) => {
+    imageRequests += 1
+    throw Object.assign(new Error('private server error'), {
+      config,
+      response: {
+        status: 401,
+        data: { code: 'AUTH_TOKEN_EXPIRED' },
+        headers: { 'x-oneapi-request-id': requestId },
+      },
+    })
+  }
+  await assert.rejects(
+    generateImage('fixture', 'portrait', new AbortController().signal, '0'),
+    {
+      message: 'Please sign in again to use the image studio.',
+    }
+  )
+  assert.equal(imageRequests, 1)
+  assert.equal(refreshes, 0)
+})
+after(() => {
+  Object.defineProperty(globalThis, 'BroadcastChannel', {
+    configurable: true,
+    value: originalBroadcastChannel,
+  })
+  GlobalRegistrator.unregister()
+})
 
 const requestId = '202612100206079392782958268d9d6gjhr0EC9'
 

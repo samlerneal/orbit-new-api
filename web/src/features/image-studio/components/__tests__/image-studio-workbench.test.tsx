@@ -510,6 +510,31 @@ describe('image studio workbench', () => {
     assert.equal(requests.length, 1)
   })
 
+  test('leaving and reopening the workbench aborts waiting without resending or displaying a late result', async () => {
+    const response = deferred<{ data: Array<{ b64_json: string }> }>()
+    const requestImage: ImageGenerationRequest = (prompt, aspect, signal) => {
+      requests.push({ prompt, aspect, signal })
+      return response.promise
+    }
+    renderWorkbench(requestImage)
+    flushSync(() => setTextareaValue('Interrupted page fixture'))
+    flushSync(() => generateButton().click())
+    assert.equal(requests.length, 1)
+
+    flushSync(() => root.render(null))
+    assert.equal(requests[0].signal.aborted, true)
+    renderWorkbench(requestImage)
+    await act(async () => {
+      response.resolve({ data: [{ b64_json: squarePngBase64 }] })
+    })
+
+    assert.equal(requests.length, 1)
+    assert.equal(container.querySelector('textarea')?.value, '')
+    assert.equal(container.querySelector('img[alt="Generated image"]'), null)
+    assert.equal(container.querySelector('[aria-label="Stop waiting"]'), null)
+    assert.ok(generateButton())
+  })
+
   test('snapshots the selected aspect for a pending request and its successful result', async () => {
     const response = deferred<{ data: Array<{ b64_json: string }> }>()
     renderWorkbench((prompt, aspect, signal) => {

@@ -1,4 +1,5 @@
-import { api, type ApiRequestConfig } from '@/lib/api'
+import { api, getFreshAuthHeaders, type ApiRequestConfig } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   ReferenceImageError,
@@ -8,7 +9,11 @@ import {
   imageDiagnosticContext,
   ImageRequestError,
 } from './lib/image-diagnostics'
-import { safeStudioError } from './lib/studio-funding'
+import {
+  safeStudioError,
+  StudioFundingError,
+  studioFundingMessage,
+} from './lib/studio-funding'
 import type { ImageAspect, ImageGenerationResponse } from './types'
 
 export async function generateImage(
@@ -18,6 +23,31 @@ export async function generateImage(
   fundingRevision: string,
   reference?: File
 ): Promise<ImageGenerationResponse> {
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+  const initialAuth = useAuthStore.getState().auth
+  const userId = initialAuth.user?.id
+  const sessionId = initialAuth.session?.sid
+  const sessionMessage = studioFundingMessage('IMAGE_STUDIO_SESSION_REQUIRED')
+  if (!userId || !sessionId) throw new StudioFundingError(sessionMessage)
+
+  // Renew before sending: retrying a paid POST after a 401 risks a second charge.
+  try {
+    await getFreshAuthHeaders()
+  } catch {
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    const current = useAuthStore.getState().auth
+    throw new StudioFundingError(
+      current.user?.id === userId && current.session?.sid === sessionId
+        ? 'Network connection failed or server not responding'
+        : sessionMessage
+    )
+  }
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+  const current = useAuthStore.getState().auth
+  if (current.user?.id !== userId || current.session?.sid !== sessionId) {
+    throw new StudioFundingError(sessionMessage)
+  }
+
   const config: ApiRequestConfig = {
     signal,
     skipErrorHandler: true,
@@ -50,6 +80,11 @@ export async function generateImage(
       ),
     }
   } catch (error) {
+    const response = (
+      error as {
+        response?: { status?: unknown; headers?: Record<string, unknown> }
+      } | null
+    )?.response
     const code = (
       error as { response?: { data?: { error?: { code?: string } } } }
     )?.response?.data?.error?.code
@@ -59,15 +94,11 @@ export async function generateImage(
     if (
       code?.startsWith('IMAGE_STUDIO_KEY_') ||
       code === 'IMAGE_STUDIO_FUNDING_CHANGED' ||
-      code === 'IMAGE_STUDIO_SESSION_REQUIRED'
+      code === 'IMAGE_STUDIO_SESSION_REQUIRED' ||
+      response?.status === 401
     ) {
       throw safeStudioError(error)
     }
-    const response = (
-      error as {
-        response?: { status?: unknown; headers?: Record<string, unknown> }
-      } | null
-    )?.response
     const context = imageDiagnosticContext(
       response?.headers?.['x-oneapi-request-id'],
       response?.status

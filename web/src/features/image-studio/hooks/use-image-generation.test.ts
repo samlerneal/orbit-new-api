@@ -273,6 +273,51 @@ describe('image generation request lifecycle', () => {
     lifecycle.dispose()
   })
 
+  for (const previousOutcome of ['success', 'failure'] as const) {
+    test(`keeps a replacement request active when a stopped request finishes with ${previousOutcome}`, async () => {
+      const previous = deferred<ImageGenerationResponse>()
+      const replacement = deferred<ImageGenerationResponse>()
+      const requests: Array<{ prompt: string; signal: AbortSignal }> = []
+      const completedPrompts: string[] = []
+      const lifecycle = createImageGenerationLifecycle(
+        (prompt, _aspect, signal) => {
+          requests.push({ prompt, signal })
+          return prompt === 'previous' ? previous.promise : replacement.promise
+        },
+        () => undefined,
+        (_image, prompt) => completedPrompts.push(prompt)
+      )
+
+      const previousResult = lifecycle.generate('previous', 'square')
+      lifecycle.stopWaiting()
+      const replacementResult = lifecycle.generate('replacement', 'portrait')
+      assert.equal(requests[0].signal.aborted, true)
+      assert.equal(requests[1].signal.aborted, false)
+
+      if (previousOutcome === 'success') {
+        previous.resolve({ data: [{ b64_json: squarePngBase64 }] })
+      } else {
+        previous.reject(new DOMException('Request interrupted', 'AbortError'))
+      }
+      assert.equal(await previousResult, false)
+      assert.equal(lifecycle.getState().status, 'generating')
+      assert.deepEqual(completedPrompts, [])
+      assert.equal(await lifecycle.generate('duplicate', 'square'), false)
+      assert.deepEqual(
+        requests.map((request) => request.prompt),
+        ['previous', 'replacement']
+      )
+      assert.equal(requests[1].signal.aborted, false)
+
+      replacement.resolve({ data: [{ b64_json: portraitPngBase64 }] })
+      assert.equal(await replacementResult, true)
+      assert.deepEqual(completedPrompts, ['replacement'])
+      assert.equal(lifecycle.getState().images.length, 1)
+      assert.equal(lifecycle.getState().images[0].aspect, 'portrait')
+      lifecycle.dispose()
+    })
+  }
+
   test('accepts the maximum batch and releases only deleted images before final cleanup', async () => {
     let calls = 0
     const revoked: string[] = []
