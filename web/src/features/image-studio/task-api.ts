@@ -1,0 +1,149 @@
+import { isAxiosError } from 'axios'
+
+import { api, type ApiRequestConfig } from '@/lib/api'
+
+import { prepareImageStudioRequest } from './api'
+import { imageDiagnosticContext } from './lib/image-diagnostics'
+import type { ImageAspect, ImageGenerationResponse } from './types'
+
+export type ImageTaskStatus = {
+  id: string
+  state:
+    | 'running'
+    | 'ready'
+    | 'failed'
+    | 'uncertain'
+    | 'received'
+    | 'expired'
+    | 'not_started'
+  has_result: boolean
+  expires_at: number
+  request_id?: string
+}
+
+export class ImageTaskError extends Error {
+  constructor(public readonly state: ImageTaskStatus['state']) {
+    super(
+      'Image task status could not be confirmed. No new image was requested.'
+    )
+  }
+}
+
+export async function imageTaskRequest(
+  device: string,
+  signal: AbortSignal
+): Promise<ApiRequestConfig> {
+  await prepareImageStudioRequest(signal)
+  return {
+    signal,
+    skipAuthRefresh: true,
+    skipErrorHandler: true,
+    headers: { 'X-Image-Studio-Device': device },
+  }
+}
+
+export async function submitImageTask(
+  id: string,
+  device: string,
+  prompt: string,
+  aspect: ImageAspect,
+  fundingRevision: string,
+  signal: AbortSignal,
+  reference?: File
+): Promise<void> {
+  const config = await imageTaskRequest(device, signal)
+  config.headers = {
+    ...config.headers,
+    'X-Image-Task-Id': id,
+    'X-Image-Studio-Funding-Revision': fundingRevision,
+  }
+  let body: FormData | { prompt: string; aspect: ImageAspect } = {
+    prompt,
+    aspect,
+  }
+  if (reference) {
+    body = new FormData()
+    body.append('prompt', prompt)
+    body.append('aspect', aspect)
+    body.append('image', reference)
+    config.headers = { ...config.headers, 'Content-Type': undefined }
+  }
+  // Never retry a submission, even when the HTTP acknowledgement is lost.
+  await api.post(
+    `/pg/image-tasks/${reference ? 'edits' : 'generations'}`,
+    body,
+    config
+  )
+}
+
+export async function receiveImageTask(
+  id: string,
+  device: string,
+  signal: AbortSignal
+): Promise<ImageGenerationResponse> {
+  while (!signal.aborted) {
+    const config = await imageTaskRequest(device, signal)
+    let task: ImageTaskStatus
+    try {
+      task = (await api.get<ImageTaskStatus>(`/pg/image-tasks/${id}`, config))
+        .data
+    } catch (error) {
+      if (!isAxiosError(error) || error.response?.status !== 404) throw error
+      // Seal a missing ID, so a delayed original POST cannot start after we
+      // have declared it unsubmitted. This endpoint never generates an image.
+      task = (
+        await api.put<ImageTaskStatus>(
+          `/pg/image-tasks/${id}/reconcile`,
+          {},
+          config
+        )
+      ).data
+    }
+    if (task.id !== id) throw new ImageTaskError('uncertain')
+    if (
+      (task.state === 'ready' || task.state === 'uncertain') &&
+      task.has_result
+    ) {
+      const result = await api.get<ImageGenerationResponse>(
+        `/pg/image-tasks/${id}/result`,
+        config
+      )
+      return {
+        data: result.data.data,
+        generationId: id,
+        diagnosticContext: imageDiagnosticContext(
+          task.request_id,
+          result.status
+        ),
+      }
+    }
+    if (task.state !== 'running') {
+      throw new ImageTaskError(task.state)
+    }
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => {
+        clearTimeout(timer)
+        reject(new DOMException('Aborted', 'AbortError'))
+      }
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', abort)
+        resolve()
+      }, 1500)
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+    })
+  }
+  throw new DOMException('Aborted', 'AbortError')
+}
+
+export async function acknowledgeImageTask(
+  id: string,
+  device: string,
+  signal: AbortSignal
+) {
+  await api.put(
+    `/pg/image-tasks/${id}/receipt`,
+    {},
+    await imageTaskRequest(device, signal)
+  )
+}

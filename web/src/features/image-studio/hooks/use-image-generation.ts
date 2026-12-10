@@ -13,6 +13,10 @@ import {
   decodePngDimensions,
   revokeImageObjectUrl,
 } from '../lib/image-generation'
+import {
+  createRecoverableImageBatch,
+  type ImageBatchScope,
+} from '../lib/recoverable-image-batch'
 import { StudioFundingError } from '../lib/studio-funding'
 import {
   imageAspectMetadata,
@@ -42,7 +46,7 @@ export type ImageGenerationRequest = (
 export type ImageGenerationSuccessHandler = (
   generatedImage: GeneratedImage,
   prompt: string
-) => void
+) => unknown
 
 export function createImageGenerationLifecycle(
   requestImage: ImageGenerationRequest,
@@ -270,24 +274,55 @@ export function createImageGenerationLifecycle(
 
 export function useImageGeneration(
   requestImage: ImageGenerationRequest,
-  onSuccess?: ImageGenerationSuccessHandler
+  onSuccess?: ImageGenerationSuccessHandler,
+  recovery?: ImageBatchScope
 ) {
   const [state, setState] = useState<ImageGenerationState>(initialState)
   const lifecycleRef = useRef<ReturnType<
-    typeof createImageGenerationLifecycle
+    typeof createImageGenerationLifecycle | typeof createRecoverableImageBatch
   > | null>(null)
+  const recoveryRef = useRef(recovery)
+  recoveryRef.current = recovery
 
   if (!lifecycleRef.current) {
-    lifecycleRef.current = createImageGenerationLifecycle(
-      requestImage,
-      setState,
-      onSuccess
-    )
+    lifecycleRef.current = recovery
+      ? createRecoverableImageBatch(
+          () => recoveryRef.current ?? { ownerId: null, fundingRevision: '' },
+          setState,
+          onSuccess
+        )
+      : createImageGenerationLifecycle(requestImage, setState, onSuccess)
   }
-  lifecycleRef.current.setRequestImage(requestImage)
+  if ('setRequestImage' in lifecycleRef.current) {
+    lifecycleRef.current.setRequestImage(requestImage)
+  }
   lifecycleRef.current.setSuccessHandler(onSuccess)
 
-  useEffect(() => () => lifecycleRef.current?.dispose(), [])
+  useEffect(() => {
+    const lifecycle = lifecycleRef.current
+    if (lifecycle && 'activate' in lifecycle) lifecycle.activate()
+    return () => lifecycle?.dispose()
+  }, [])
+  useEffect(() => {
+    const lifecycle = lifecycleRef.current
+    if (!lifecycle || !('recover' in lifecycle) || recovery?.ownerId == null) {
+      return
+    }
+    lifecycle.invalidateCurrentImage()
+    void lifecycle.recover()
+    const visibility = () => {
+      if (document.visibilityState === 'hidden') lifecycle.stopWaiting()
+      else void lifecycle.recover()
+    }
+    const leaving = () => lifecycle.stopWaiting()
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pagehide', leaving)
+    return () => {
+      lifecycle.stopWaiting()
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('pagehide', leaving)
+    }
+  }, [recovery?.ownerId])
 
   return {
     state,
@@ -295,5 +330,13 @@ export function useImageGeneration(
     invalidateCurrentImage: lifecycleRef.current.invalidateCurrentImage,
     removeImage: lifecycleRef.current.removeImage,
     stopWaiting: lifecycleRef.current.stopWaiting,
+    resume:
+      'resume' in lifecycleRef.current
+        ? lifecycleRef.current.resume
+        : undefined,
+    endBatch:
+      'endBatch' in lifecycleRef.current
+        ? lifecycleRef.current.endBatch
+        : undefined,
   }
 }

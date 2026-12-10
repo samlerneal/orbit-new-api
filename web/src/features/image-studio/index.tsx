@@ -43,7 +43,9 @@ export function ImageStudio(props: ImageStudioProps) {
   }
   return (
     <ImageStudioWorkbench
+      key={owner ?? 'anonymous'}
       embedded={props.embedded}
+      recoverable
       requestImage={(prompt, aspect, signal, reference) => {
         if (
           !usable ||
@@ -64,6 +66,7 @@ export function ImageStudio(props: ImageStudioProps) {
         )
       }}
       funding={{
+        revision: funding?.revision,
         canGenerate: usable && !settings.loading && !open,
         label,
         onOpen: () => {

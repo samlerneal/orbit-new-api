@@ -31,6 +31,11 @@ export function ImageHistoryPanel(props: ImageHistoryPanelProps) {
           'Image history is stored only in this browser’s site data. Clearing site data removes it; it is not shared with other browsers or devices. Download important images to keep them.'
         )}
       </p>
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Unclaimed images are privately retained for up to 3 days. Receiving an existing image is not charged again.'
+        )}
+      </p>
       {props.history.length === 0 && (
         <p className='text-muted-foreground py-10 text-center text-sm'>
           {t('Your saved images will appear here.')}

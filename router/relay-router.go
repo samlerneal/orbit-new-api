@@ -65,8 +65,14 @@ func SetRelayRouter(router *gin.Engine) {
 	playgroundRouter.Use(middleware.UserAuth())
 	{
 		playgroundRouter.POST("/chat/completions", middleware.Distribute(), controller.Playground)
-		playgroundRouter.POST("/images/generations", controller.ImageStudioErrorProjection(), middleware.ImageStudioFunding(), middleware.ModelRequestRateLimit(), middleware.Distribute(), controller.ImageStudio)
-		playgroundRouter.POST("/images/edits", controller.ImageStudioErrorProjection(), middleware.ImageStudioFunding(), middleware.ModelRequestRateLimit(), middleware.Distribute(), controller.ImageStudio)
+		playgroundRouter.POST("/images/generations", controller.RequireImageStudioTask(), controller.ImageStudioErrorProjection(), middleware.ImageStudioFunding(), middleware.ModelRequestRateLimit(), middleware.Distribute(), controller.ImageStudio)
+		playgroundRouter.POST("/images/edits", controller.RequireImageStudioTask(), controller.ImageStudioErrorProjection(), middleware.ImageStudioFunding(), middleware.ModelRequestRateLimit(), middleware.Distribute(), controller.ImageStudio)
+		playgroundRouter.POST("/image-tasks/generations", middleware.ImageTaskRateLimit(true), controller.SubmitImageStudioTask(router, false))
+		playgroundRouter.POST("/image-tasks/edits", middleware.ImageTaskRateLimit(true), controller.SubmitImageStudioTask(router, true))
+		playgroundRouter.GET("/image-tasks/:id", middleware.ImageTaskRateLimit(false), controller.GetImageStudioTask)
+		playgroundRouter.GET("/image-tasks/:id/result", middleware.ImageTaskRateLimit(false), controller.GetImageStudioTaskResult)
+		playgroundRouter.PUT("/image-tasks/:id/receipt", middleware.ImageTaskRateLimit(false), controller.AcknowledgeImageStudioTask)
+		playgroundRouter.PUT("/image-tasks/:id/reconcile", middleware.ImageTaskRateLimit(true), controller.ReconcileImageStudioTask)
 	}
 	relayV1Router := router.Group("/v1")
 	relayV1Router.Use(middleware.RouteTag("relay"))

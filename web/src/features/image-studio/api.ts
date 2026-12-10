@@ -16,13 +16,7 @@ import {
 } from './lib/studio-funding'
 import type { ImageAspect, ImageGenerationResponse } from './types'
 
-export async function generateImage(
-  prompt: string,
-  aspect: ImageAspect,
-  signal: AbortSignal,
-  fundingRevision: string,
-  reference?: File
-): Promise<ImageGenerationResponse> {
+export async function prepareImageStudioRequest(signal: AbortSignal) {
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
   const initialAuth = useAuthStore.getState().auth
   const userId = initialAuth.user?.id
@@ -47,6 +41,16 @@ export async function generateImage(
   if (current.user?.id !== userId || current.session?.sid !== sessionId) {
     throw new StudioFundingError(sessionMessage)
   }
+}
+
+export async function generateImage(
+  prompt: string,
+  aspect: ImageAspect,
+  signal: AbortSignal,
+  fundingRevision: string,
+  reference?: File
+): Promise<ImageGenerationResponse> {
+  await prepareImageStudioRequest(signal)
 
   const config: ApiRequestConfig = {
     signal,

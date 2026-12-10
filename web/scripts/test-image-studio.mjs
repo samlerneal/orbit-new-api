@@ -25,6 +25,10 @@ const temporaryDirectory = await mkdtemp(
 
 const testEntries = [
   [
+    'recoverable-batch',
+    'src/features/image-studio/lib/__tests__/recoverable-image-batch.test.ts',
+  ],
+  [
     'api-diagnostics',
     'src/features/image-studio/__tests__/api-diagnostics.test.ts',
   ],

@@ -186,6 +186,15 @@ func UploadRateLimit() func(c *gin.Context) {
 	return rateLimitFactory(common.UploadRateLimitNum, common.UploadRateLimitDuration, "UP")
 }
 
+// ImageTaskRateLimit is user-scoped and independent of paid model request
+// counters. Polling/receipts never consume generation quota.
+func ImageTaskRateLimit(write bool) func(c *gin.Context) {
+	if write {
+		return userRateLimitFactory(30, 60, "ITW")
+	}
+	return userRateLimitFactory(120, 60, "ITR")
+}
+
 // userRateLimitFactory creates a rate limiter keyed by authenticated user ID
 // instead of client IP, making it resistant to proxy rotation attacks.
 // Must be used AFTER authentication middleware (UserAuth).

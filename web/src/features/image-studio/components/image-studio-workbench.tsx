@@ -67,8 +67,10 @@ export { ImageHistoryPanel } from './studio-history'
 
 interface ImageStudioWorkbenchProps {
   embedded?: boolean
+  recoverable?: boolean
   requestImage: ImageGenerationRequest
   funding?: {
+    revision?: string
     canGenerate: boolean
     label: string
     onOpen: () => void
@@ -133,11 +135,11 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     useImageHistory()
   const historyUrls = useHistoryObjectUrls(history)
   const handleGeneratedImage = useCallback(
-    (
+    async (
       image: Parameters<typeof addGeneratedImage>[0],
       generatedPrompt: string
     ) => {
-      const owner = generationOwnerRef.current
+      const owner = props.recoverable ? authOwnerId : generationOwnerRef.current
       const auth = useAuthStore.getState().auth
       if (
         owner === null ||
@@ -145,16 +147,32 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
         auth.user?.id !== owner
       ) {
         invalidateCurrentImageRef.current()
-        return
+        return false
       }
       setCurrentImageOwnerId(owner)
       setSelectedHistoryId(null)
-      void addGeneratedImage(image, generatedPrompt)
+      return addGeneratedImage(image, generatedPrompt)
     },
-    [addGeneratedImage]
+    [addGeneratedImage, props.recoverable, authOwnerId]
   )
-  const { state, generate, invalidateCurrentImage, removeImage, stopWaiting } =
-    useImageGeneration(props.requestImage, handleGeneratedImage)
+  const {
+    state,
+    generate,
+    invalidateCurrentImage,
+    removeImage,
+    stopWaiting,
+    resume,
+    endBatch,
+  } = useImageGeneration(
+    props.requestImage,
+    handleGeneratedImage,
+    props.recoverable
+      ? {
+          ownerId: authReady ? authOwnerId : null,
+          fundingRevision: props.funding?.revision ?? '0',
+        }
+      : undefined
+  )
   invalidateCurrentImageRef.current = invalidateCurrentImage
 
   useEffect(() => {
@@ -162,7 +180,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     if (
       authReady &&
       authOwnerId !== null &&
-      generationOwnerRef.current === authOwnerId
+      (props.recoverable || generationOwnerRef.current === authOwnerId)
     ) {
       return
     }
@@ -174,11 +192,16 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     currentImageOwnerId,
     invalidateCurrentImage,
     state.status,
+    props.recoverable,
   ])
 
   const selected = history.find((item) => item.id === selectedHistoryId)
   const currentVisible =
-    authReady && authOwnerId !== null && currentImageOwnerId === authOwnerId
+    authReady &&
+    authOwnerId !== null &&
+    (props.recoverable
+      ? state.ownerId === authOwnerId
+      : currentImageOwnerId === authOwnerId)
   const batchImages = currentVisible ? state.images : []
   const currentImage =
     batchImages.find((image) => image.generationId === selectedBatchId) ??
@@ -187,10 +210,10 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     ? historyUrls[selected.id]
     : currentImage?.imageUrl
   const metadata = selected ?? currentImage
-  const displayedPrompt = selected?.prompt ?? submittedPrompt
   const displayedRecord =
     selected ??
     history.find((item) => item.generationId === currentImage?.generationId)
+  const displayedPrompt = displayedRecord?.prompt ?? submittedPrompt
   const isGenerating = state.status === 'generating'
   const promptLength = [...prompt.trim()].length
   const promptValid = promptLength > 0 && promptLength <= 4000
@@ -208,7 +231,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     setGalleryOpen(false)
   }
   const startNew = () => {
-    if (isGenerating) return
+    if (isGenerating || state.status === 'paused') return
     setSelectedHistoryId(null)
     setGalleryOpen(false)
     setPrompt('')
@@ -225,6 +248,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
       referenceImage.pending ||
       !!referenceImage.error ||
       isGenerating ||
+      state.status === 'paused' ||
       !authReady ||
       authOwnerId === null ||
       props.funding?.canGenerate === false
@@ -303,7 +327,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
             <StudioIconAction
               label={t('New creation')}
               icon={Add01Icon}
-              unavailable={isGenerating}
+              unavailable={isGenerating || state.status === 'paused'}
               onClick={startNew}
             />
             <StudioIconAction
@@ -345,7 +369,10 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                 <>
                   {isGenerating ? (
                     <div
-                      className='text-muted-foreground flex flex-col items-center justify-center gap-3 py-4'
+                      className={cn(
+                        'text-muted-foreground flex flex-col items-center justify-center gap-3 py-4',
+                        displayedUrl ? 'order-last' : 'flex-1'
+                      )}
                       role='status'
                     >
                       <span className='border-primary size-10 animate-spin rounded-full border-2 border-t-transparent' />
@@ -358,6 +385,24 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                           total: state.total,
                         })}
                       </p>
+                      {props.recoverable && (
+                        <p className='max-w-sm text-center text-xs'>
+                          {t(
+                            'Leaving this page pauses the remaining images. The started image can be received within 3 days.'
+                          )}
+                        </p>
+                      )}
+                      {props.recoverable && (
+                        <Button
+                          variant='outline'
+                          onClick={() => {
+                            stopWaiting()
+                            void endBatch?.()
+                          }}
+                        >
+                          {t('End batch')}
+                        </Button>
+                      )}
                     </div>
                   ) : null}
                   {batchImages.length > 1 && !selected && (
@@ -474,9 +519,43 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                       )}
                     </div>
                   ) : null}
+                  {state.status === 'paused' && (
+                    <div
+                      className='text-muted-foreground m-auto flex max-w-md flex-col items-center gap-3 py-6 text-center'
+                      role='status'
+                    >
+                      <p>{t(state.error)}</p>
+                      <p>
+                        {t('Generated {{completed}} of {{total}} images.', {
+                          completed: state.images.length,
+                          total: state.total,
+                        })}
+                      </p>
+                      <div className='flex gap-2'>
+                        <Button
+                          onClick={() => void resume?.()}
+                          disabled={props.funding?.canGenerate === false}
+                        >
+                          {t('Continue')}
+                        </Button>
+                        <Button
+                          variant='outline'
+                          onClick={() => void endBatch?.()}
+                        >
+                          {t('End batch')}
+                        </Button>
+                      </div>
+                      <p className='text-xs'>
+                        {t(
+                          'Unclaimed images are privately retained for up to 3 days. Receiving an existing image is not charged again.'
+                        )}
+                      </p>
+                    </div>
+                  )}
                   {!isGenerating &&
                   !displayedUrl &&
-                  state.status !== 'error' ? (
+                  state.status !== 'error' &&
+                  state.status !== 'paused' ? (
                     <div className='text-muted-foreground flex flex-1 flex-col items-center justify-center gap-4 py-12'>
                       <HugeiconsIcon
                         icon={Image01Icon}
@@ -634,7 +713,9 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                   />
                   {isGenerating ? (
                     <StudioIconAction
-                      label={t('Stop waiting')}
+                      label={
+                        props.recoverable ? t('Pause batch') : t('Stop waiting')
+                      }
                       icon={StopIcon}
                       onClick={stopWaiting}
                     />
@@ -650,7 +731,8 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                         !!referenceImage.error ||
                         !authReady ||
                         authOwnerId === null ||
-                        props.funding?.canGenerate === false
+                        props.funding?.canGenerate === false ||
+                        state.status === 'paused'
                       }
                       onClick={startGeneration}
                     />

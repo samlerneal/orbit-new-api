@@ -38,6 +38,7 @@ export const imageAspectMetadata: Record<
 export type ImageGenerationResponse = {
   data?: Array<{ b64_json?: string }>
   diagnosticContext?: ImageDiagnosticContext
+  generationId?: string
 }
 
 export type GeneratedImage = {
@@ -53,6 +54,7 @@ export type GeneratedImage = {
 export const MAX_IMAGE_BATCH_COUNT = 10
 
 export type ImageGenerationState = {
+  ownerId?: number | null
   images: GeneratedImage[]
   total: number
 } & (
@@ -68,6 +70,11 @@ export type ImageGenerationState = {
       imageUrl: string
       error: null
       generatedImage: GeneratedImage
+    }
+  | {
+      status: 'paused'
+      imageUrl: null
+      error: string
     }
   | {
       status: 'error'

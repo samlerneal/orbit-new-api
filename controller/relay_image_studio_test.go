@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"image"
@@ -10,6 +11,9 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -48,6 +52,9 @@ func TestImageStudioRelaySendsRetryableUpstreamFailureOnlyOnce(t *testing.T) {
 	common.RetryTimes = 2
 	common.MemoryCacheEnabled = false
 	constant.ErrorLogEnabled = false
+	t.Cleanup(func() {
+		require.Eventually(t, func() bool { return gopool.WorkerCount() == 0 }, 3*time.Second, time.Millisecond)
+	})
 	ratios := ratio_setting.GetModelRatioCopy()
 	ratios["gpt-image-2"] = 0
 	ratioData, err := common.Marshal(ratios)
@@ -146,6 +153,8 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 		{"edit landscape", "landscape", "1536x1024", 1536, 1024, http.StatusOK, true},
 		{"edit portrait", "portrait", "1024x1536", 1024, 1536, http.StatusOK, true},
 		{"edit mismatched dimensions", "square", "1024x1024", 1536, 1024, http.StatusInternalServerError, true},
+		{"spool durable result", "square", "1024x1024", 1024, 1024, http.StatusOK, false},
+		{"spool write failure", "square", "1024x1024", 1024, 1024, http.StatusServiceUnavailable, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupModelListControllerTestDB(t)
@@ -238,7 +247,37 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 				request = studioEditTestRequest(t, tc.aspect, encoded.Bytes())
 			}
 			recorder := httptest.NewRecorder()
-			engine.ServeHTTP(recorder, request)
+			if strings.HasPrefix(tc.name, "spool ") {
+				directory := filepath.Join(t.TempDir(), "tasks")
+				store, err := service.OpenImageTaskStore(directory)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, store.Close(context.Background())) })
+				id := fmt.Sprintf("%013d-00000000-0000-4000-8000-000000000001", time.Now().UnixMilli())
+				if tc.name == "spool write failure" {
+					// A directory at the result path deterministically prevents the
+					// atomic result rename, without replacing billing or relay code.
+					require.NoError(t, os.Mkdir(filepath.Join(directory, id+".image"), 0700))
+				}
+				_, err = store.Start(request.Context(), userID, "fixture-browser", id, "fixture-input", func(ctx context.Context) error {
+					engine.ServeHTTP(recorder, request.WithContext(ctx))
+					if recorder.Code != http.StatusOK {
+						return fmt.Errorf("relay failed: %d", recorder.Code)
+					}
+					return nil
+				})
+				require.NoError(t, err)
+				require.NoError(t, store.Close(context.Background()))
+				if tc.status == http.StatusOK {
+					for i := 0; i < 2; i++ {
+						result, err := store.Result(userID, "fixture-browser", id)
+						require.NoError(t, err)
+						assert.Equal(t, gjson.GetBytes(recorder.Body.Bytes(), "data.0.b64_json").String(), gjson.GetBytes(result, "data.0.b64_json").String())
+					}
+					require.NoError(t, store.Acknowledge(userID, "fixture-browser", id))
+				}
+			} else {
+				engine.ServeHTTP(recorder, request)
+			}
 			require.Equal(t, tc.status, recorder.Code, recorder.Body.String())
 			assert.Equal(t, int32(1), sends.Load())
 

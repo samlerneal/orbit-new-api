@@ -245,6 +245,11 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	}
 
 	updateOpenAIImageCount(info, gjson.GetBytes(responseBody, "data.#").Int())
+	if isImageStudio {
+		if err := service.PersistImageTaskResult(c.Request.Context(), responseBody); err != nil {
+			return nil, types.NewOpenAIError(fmt.Errorf("image task result could not be retained"), types.ErrorCodeBadResponseBody, http.StatusServiceUnavailable)
+		}
+	}
 
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, responseBody)

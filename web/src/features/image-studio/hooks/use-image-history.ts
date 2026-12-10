@@ -65,7 +65,7 @@ export function useImageHistory() {
         currentAuth.bootstrapState !== 'complete' ||
         currentAuth.user?.id !== currentOwnerId
       ) {
-        return
+        return false
       }
       const item: ImageHistoryItem = {
         blob: generatedImage.blob,
@@ -82,15 +82,17 @@ export function useImageHistory() {
       }
       try {
         await saveImageHistoryItem(item)
-        if (activeOwnerRef.current !== currentOwnerId) return
+        if (activeOwnerRef.current !== currentOwnerId) return false
         const updatedHistory = await loadImageHistory(currentOwnerId)
         if (activeOwnerRef.current === currentOwnerId) {
           setHistory(updatedHistory)
           setSaveWarning(false)
+          return true
         }
       } catch {
         if (activeOwnerRef.current === currentOwnerId) setSaveWarning(true)
       }
+      return false
     },
     []
   )
