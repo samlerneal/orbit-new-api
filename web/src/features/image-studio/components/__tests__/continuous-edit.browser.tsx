@@ -1,10 +1,13 @@
 import { createRoot } from 'react-dom/client'
 
+import '@/styles/index.css'
+
 import i18n from '@/i18n/config'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { ImageGenerationRequest } from '../../hooks/use-image-generation'
 import type { ImageContextTurn } from '../../lib/image-edit-context'
+import { referenceImageFiles } from '../../lib/image-references'
 import { ImageStudioWorkbench } from '../image-studio-workbench'
 
 export { saveImageHistoryItem } from '../../lib/image-history'
@@ -13,6 +16,7 @@ export const calls: Array<{
   prompt: string
   context?: ImageContextTurn[]
   referenceHash?: string
+  referenceHashes: string[]
   resultHash: string
 }> = []
 
@@ -24,19 +28,20 @@ async function hash(bytes: ArrayBuffer) {
 
 const request: ImageGenerationRequest = async (
   prompt,
-  _aspect,
+  aspect,
   _signal,
   reference,
   context
 ) => {
   const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = 1024
+  canvas.width = aspect === 'landscape' ? 1536 : 1024
+  canvas.height = aspect === 'portrait' ? 1536 : 1024
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Missing canvas')
   ctx.fillStyle =
     ['red', 'blue', 'green', 'purple', 'orange', 'pink'][calls.length % 6] ??
     'red'
-  ctx.fillRect(0, 0, 1024, 1024)
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
   const png = canvas.toDataURL('image/png').split(',')[1] ?? ''
   const bytes = Uint8Array.from(atob(png), (character) =>
     character.charCodeAt(0)
@@ -45,8 +50,13 @@ const request: ImageGenerationRequest = async (
     prompt,
     context,
     referenceHash: reference
-      ? await hash(await reference.arrayBuffer())
+      ? await hash(await referenceImageFiles(reference)[0].arrayBuffer())
       : undefined,
+    referenceHashes: await Promise.all(
+      referenceImageFiles(reference).map(async (file) =>
+        hash(await file.arrayBuffer())
+      )
+    ),
     resultHash: await hash(bytes.buffer),
   })
   return { data: [{ b64_json: png }] }

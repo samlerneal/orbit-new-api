@@ -20,6 +20,10 @@ import {
   revokeImageObjectUrl,
 } from '../lib/image-generation'
 import {
+  referenceImageFiles,
+  type ImageReferences,
+} from '../lib/image-references'
+import {
   createRecoverableImageBatch,
   type ImageBatchScope,
 } from '../lib/recoverable-image-batch'
@@ -46,7 +50,7 @@ export type ImageGenerationRequest = (
   prompt: string,
   aspect: ImageAspect,
   signal: AbortSignal,
-  reference?: File,
+  reference?: ImageReferences,
   context?: ImageContextTurn[]
 ) => Promise<ImageGenerationResponse>
 
@@ -79,7 +83,7 @@ export function createImageGenerationLifecycle(
   const generate = async (
     prompt: string,
     aspect: ImageAspect,
-    reference?: File,
+    reference?: ImageReferences,
     count = 1,
     source?: ImageEditSource
   ) => {
@@ -107,7 +111,9 @@ export function createImageGenerationLifecycle(
     let diagnosticCode: ImageDiagnosticCode = 'IMAGE_NETWORK_ERROR'
     let diagnosticContext: ImageDiagnosticContext = {}
     try {
-      if (source && !reference) throw new Error(imageContextError)
+      if (source && !referenceImageFiles(reference).length) {
+        throw new Error(imageContextError)
+      }
       const lineage = createImageLineage(
         prompt,
         aspect,

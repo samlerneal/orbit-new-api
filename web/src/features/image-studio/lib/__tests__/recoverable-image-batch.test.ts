@@ -171,7 +171,10 @@ test('restored editing batch keeps its selected branch and gives sibling results
     reference,
     context
   ) => {
-    assert.equal(reference?.size, file.size)
+    assert.equal(
+      Array.isArray(reference) ? reference[0]?.size : reference?.size,
+      file.size
+    )
     contexts.push(context)
     f.events.push(`submit:${id}`)
   }

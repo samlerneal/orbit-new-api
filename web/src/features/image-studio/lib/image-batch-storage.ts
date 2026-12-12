@@ -4,6 +4,11 @@ import {
   type ImageAspect,
 } from '../types'
 import { isImageLineage, type ImageLineage } from './image-edit-context'
+import {
+  referenceImageFiles,
+  validReferenceFiles,
+  type ImageReferences,
+} from './image-references'
 
 export type ImageBatchCheckpoint = {
   version: 1
@@ -15,7 +20,7 @@ export type ImageBatchCheckpoint = {
   completedIds: string[]
   pendingId?: string
   fundingRevision: string
-  reference?: File
+  reference?: ImageReferences
   ended?: boolean
   lineage?: ImageLineage
 }
@@ -99,8 +104,7 @@ export async function loadImageBatch(
               !taskPattern.test(record.pendingId)) ||
             typeof record.fundingRevision !== 'string' ||
             (record.reference !== undefined &&
-              (!(record.reference instanceof Blob) ||
-                record.reference.size > 10 * 1024 * 1024)))
+              !validReferenceFiles(referenceImageFiles(record.reference))))
         ) {
           reject(new Error('Invalid browser image task'))
           return

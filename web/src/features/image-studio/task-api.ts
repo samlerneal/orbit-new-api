@@ -5,6 +5,10 @@ import { api, type ApiRequestConfig } from '@/lib/api'
 import { prepareImageStudioRequest } from './api'
 import { imageDiagnosticContext } from './lib/image-diagnostics'
 import type { ImageContextTurn } from './lib/image-edit-context'
+import {
+  referenceImageFiles,
+  type ImageReferences,
+} from './lib/image-references'
 import type { ImageAspect, ImageGenerationResponse } from './types'
 
 export type ImageTaskStatus = {
@@ -50,7 +54,7 @@ export async function submitImageTask(
   aspect: ImageAspect,
   fundingRevision: string,
   signal: AbortSignal,
-  reference?: File,
+  reference?: ImageReferences,
   context?: ImageContextTurn[]
 ): Promise<void> {
   const config = await imageTaskRequest(device, signal)
@@ -67,7 +71,9 @@ export async function submitImageTask(
     body = new FormData()
     body.append('prompt', prompt)
     body.append('aspect', aspect)
-    body.append('image', reference)
+    for (const file of referenceImageFiles(reference)) {
+      body.append('image', file)
+    }
     if (context?.length) body.append('context', JSON.stringify(context))
     config.headers = { ...config.headers, 'Content-Type': undefined }
   }

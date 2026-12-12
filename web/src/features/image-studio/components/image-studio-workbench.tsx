@@ -5,9 +5,11 @@ import {
   Attachment01Icon,
   Bookmark01Icon,
   Clock01Icon,
+  Cancel01Icon,
   Delete02Icon,
   Download01Icon,
   Edit02Icon,
+  FileViewIcon,
   Image01Icon,
   Key01Icon,
   Refresh01Icon,
@@ -120,6 +122,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   const [aspect, setAspect] = useState<ImageAspect>('square')
   const [sizeOpen, setSizeOpen] = useState(false)
   const [bookmarkOpen, setBookmarkOpen] = useState(false)
+  const [promptOpen, setPromptOpen] = useState(false)
   const [galleryOpen, setGalleryOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [deleteId, setDeleteId] = useState<string | null>(null)
@@ -296,7 +299,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     generationOwnerRef.current = authOwnerId
     setCurrentImageOwnerId(null)
     setSelectedBatchId(null)
-    const source = referenceImage.reference?.source
+    const source = referenceImage.references[0]?.source
     setSelectedHistoryId(source?.parentId ?? null)
     setActiveSeriesId(source?.seriesId ?? null)
     generationViewRevision.current = ++viewRevision.current
@@ -306,7 +309,9 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     const completed = await generate(
       prompt,
       aspect,
-      referenceImage.reference?.file,
+      referenceImage.references.length > 1
+        ? referenceImage.references.map((image) => image.file)
+        : referenceImage.references[0]?.file,
       count,
       source
     )
@@ -537,6 +542,11 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                           }}
                         />
                         <StudioIconAction
+                          label={t('View image prompt')}
+                          icon={FileViewIcon}
+                          onClick={() => setPromptOpen(true)}
+                        />
+                        <StudioIconAction
                           label={t('Reuse prompt and settings')}
                           icon={Refresh01Icon}
                           unavailable={isGenerating}
@@ -563,14 +573,6 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                           }}
                         />
                       </div>
-                      <details className='text-muted-foreground w-full text-xs'>
-                        <summary className='cursor-pointer text-center'>
-                          {t('View image prompt')}
-                        </summary>
-                        <p className='mt-3 break-words whitespace-pre-wrap'>
-                          {displayedPrompt}
-                        </p>
-                      </details>
                     </div>
                   ) : null}
                   {state.status === 'error' ? (
@@ -663,7 +665,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
               )}
             </section>
             <section
-              className='bg-background mx-3 mb-3 shrink-0 rounded-2xl border p-3 shadow-sm sm:mx-5 sm:mb-5'
+              className='bg-background focus-within:border-primary/50 mx-3 mb-3 shrink-0 rounded-2xl border p-3 shadow-sm sm:mx-5 sm:mb-5'
               aria-label={t('Image composer')}
               data-image-studio-composer
             >
@@ -672,21 +674,34 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                   {t('This image was not saved to history.')}
                 </p>
               )}
-              {(referenceImage.reference || referenceImage.error) && (
-                <div className='mb-2 flex items-center gap-3'>
-                  {referenceImage.reference && (
-                    <img
-                      src={referenceImage.reference.url}
-                      alt={t('Reference image')}
-                      className='bg-muted size-20 rounded-lg border object-contain'
-                    />
-                  )}
-                  <StudioIconAction
-                    label={t('Remove image')}
-                    icon={Delete02Icon}
-                    unavailable={isGenerating}
-                    onClick={referenceImage.clear}
-                  />
+              {referenceImage.references.length > 0 && (
+                <div className='mb-2 flex flex-wrap gap-2 sm:gap-3'>
+                  {referenceImage.references.map((image, index) => (
+                    <div
+                      key={image.url}
+                      className='relative size-16 sm:size-20'
+                    >
+                      <img
+                        src={image.url}
+                        alt={t('Reference image')}
+                        className='bg-muted size-full rounded-lg border object-contain'
+                      />
+                      <StudioIconAction
+                        label={t('Remove image')}
+                        accessibleLabel={
+                          image.source
+                            ? t('Remove editing base image')
+                            : t('Remove reference image {{number}}', {
+                                number: index + 1,
+                              })
+                        }
+                        icon={Cancel01Icon}
+                        className='bg-background absolute top-0 right-0 size-6 shadow-sm pointer-coarse:size-8'
+                        unavailable={isGenerating}
+                        onClick={() => referenceImage.remove(image.url)}
+                      />
+                    </div>
+                  ))}
                 </div>
               )}
               {referenceImage.pending && (
@@ -695,9 +710,16 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                 </p>
               )}
               {referenceImage.error && (
-                <p role='alert' className='text-destructive mb-2 text-xs'>
-                  {t(referenceImage.error)}
-                </p>
+                <div className='mb-2 flex items-center gap-2'>
+                  <p role='alert' className='text-destructive text-xs'>
+                    {t(referenceImage.error)}
+                  </p>
+                  <StudioIconAction
+                    label={t('Close')}
+                    icon={Cancel01Icon}
+                    onClick={referenceImage.dismissError}
+                  />
+                </div>
               )}
               <div className='text-muted-foreground mb-2 flex items-center justify-end gap-2 text-xs'>
                 <label htmlFor={promptId} className='sr-only'>
@@ -716,9 +738,9 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                   setPrompt(event.target.value)
                 }}
                 rows={3}
-                className='placeholder:text-muted-foreground max-h-40 min-h-16 w-full resize-y bg-transparent text-base outline-offset-2 sm:text-sm'
+                className='placeholder:text-muted-foreground max-h-40 min-h-16 w-full resize-y border-0 bg-transparent text-base shadow-none outline-none focus:ring-0 focus-visible:outline-none sm:text-sm'
                 placeholder={
-                  referenceImage.reference
+                  referenceImage.references.length > 0
                     ? t('Describe how you want to change this image')
                     : t('Describe a scene, subject, style, or mood')
                 }
@@ -783,10 +805,11 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                   <input
                     ref={attachmentInput}
                     type='file'
+                    multiple
                     accept='image/png,image/jpeg,image/webp'
                     aria-label={t('Reference image file')}
                     hidden
-                    disabled={isGenerating}
+                    disabled={isGenerating || referenceImage.pending}
                     onChange={(event) => {
                       const files = [...(event.target.files ?? [])]
                       event.target.value = ''
@@ -799,7 +822,10 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                     label={t('Add image')}
                     icon={Attachment01Icon}
                     unavailable={
-                      isGenerating || !authReady || authOwnerId === null
+                      isGenerating ||
+                      referenceImage.pending ||
+                      !authReady ||
+                      authOwnerId === null
                     }
                     onClick={() => attachmentInput.current?.click()}
                   />
@@ -847,6 +873,14 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
         </div>
       </main>
       {props.funding?.dialog(isGenerating)}
+      <Dialog open={promptOpen} onOpenChange={setPromptOpen}>
+        <DialogContent>
+          <DialogTitle>{t('View image prompt')}</DialogTitle>
+          <DialogDescription className='max-h-[60svh] overflow-y-auto break-words whitespace-pre-wrap'>
+            {displayedPrompt}
+          </DialogDescription>
+        </DialogContent>
+      </Dialog>
       {sizeOpen && (
         <StudioSizeDialog
           aspect={aspect}

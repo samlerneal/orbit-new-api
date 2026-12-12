@@ -8,6 +8,10 @@ import type { Root } from 'react-dom/client'
 import type { ImageGenerationRequest } from '../../hooks/use-image-generation'
 import type { ImageContextTurn } from '../../lib/image-edit-context'
 import type { ImageHistoryItem } from '../../lib/image-history'
+import {
+  type ImageReferences,
+  referenceImageFiles,
+} from '../../lib/image-references'
 
 function crc32(bytes: Uint8Array) {
   let crc = 0xffffffff
@@ -67,7 +71,7 @@ let requests: Array<{
   aspect: string
   prompt: string
   signal: AbortSignal
-  reference?: File
+  reference?: ImageReferences
 }> = []
 const nodeEnvironmentKey = ['NODE', 'ENV'].join('_')
 const originalNodeEnvironment = process.env[nodeEnvironmentKey]
@@ -242,10 +246,10 @@ after(() => {
 })
 
 describe('image studio workbench', () => {
-  test('Edit carries the selected version and its ancestry; plain upload starts a fresh task', async () => {
+  test('Edit preserves ancestry when references are appended; deleting the base starts a fresh task', async () => {
     const calls: Array<{
       prompt: string
-      reference?: File
+      reference?: ImageReferences
       context?: ImageContextTurn[]
     }> = []
     await act(async () =>
@@ -288,14 +292,34 @@ describe('image studio workbench', () => {
     await act(async () =>
       input.dispatchEvent(new Event('change', { bubbles: true }))
     )
+    await act(async () => setTextareaValue('Use the additional reference'))
+    await act(async () => generateButton().click())
+    assert.ok(Array.isArray(calls[3]?.reference))
+    assert.equal(calls[3].reference.length, 2)
+    assert.deepEqual(
+      calls[3]?.context?.map((turn) => turn.prompt),
+      ['Keep the red logo', 'Blue sky', 'Snow']
+    )
+    await act(async () => action('Edit image').click())
+    await act(async () =>
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    )
+    await act(async () => action('Remove editing base image').click())
+    assert.equal(
+      container.querySelectorAll('img[alt="Reference image"]').length,
+      1
+    )
     await act(async () => setTextareaValue('A new independent task'))
     await act(async () => generateButton().click())
-    assert.ok(calls[3]?.reference)
-    assert.equal(calls[3]?.context, undefined)
+    assert.ok(calls[4]?.reference)
+    assert.equal(calls[4]?.context, undefined)
   })
 
   test('viewing another batch version does not replace the reference explicitly selected for editing', async () => {
-    const calls: Array<{ reference?: File; context?: ImageContextTurn[] }> = []
+    const calls: Array<{
+      reference?: ImageReferences
+      context?: ImageContextTurn[]
+    }> = []
     await act(async () =>
       renderWorkbench(async (_prompt, _aspect, _signal, reference, context) => {
         calls.push({ reference, context })
@@ -382,16 +406,19 @@ describe('image studio workbench', () => {
     assert.equal(requests.length, 1)
     assert.equal(requests[0].reference, file)
     assert.equal(action('Add image').getAttribute('aria-disabled'), 'true')
-    assert.equal(action('Remove image').getAttribute('aria-disabled'), 'true')
+    assert.equal(
+      action('Remove reference image 1').getAttribute('aria-disabled'),
+      'true'
+    )
     await act(async () => action('Stop waiting').click())
-    await act(async () => action('Remove image').click())
+    await act(async () => action('Remove reference image 1').click())
     assert.equal(container.querySelector('img[alt="Reference image"]'), null)
     await act(async () => action('Generate image').click())
     assert.equal(requests.length, 2)
     assert.equal(requests[1].reference, undefined)
   })
 
-  test('rejects multiple, oversized and corrupt reference files without a generation request', async () => {
+  test('rejects too many, oversized and corrupt reference files without a generation request', async () => {
     await act(async () => renderWorkbench())
     const png = new File(
       [Buffer.from(squarePngBase64, 'base64')],
@@ -399,7 +426,7 @@ describe('image studio workbench', () => {
       { type: 'image/png' }
     )
     for (const files of [
-      [png, png],
+      Array.from({ length: 9 }, () => png),
       [new File(['bad'], 'bad.png', { type: 'image/png' })],
       [
         new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'large.png', {
@@ -425,8 +452,52 @@ describe('image studio workbench', () => {
       )
       assert.equal(requests.length, 0)
     }
-    await act(async () => action('Remove image').click())
+    await act(async () => action('Close').click())
     assert.equal(container.querySelector('[role="alert"]'), null)
+  })
+
+  test('appends reference images and removes only the selected thumbnail before submission', async () => {
+    await act(async () => renderWorkbench())
+    const files = ['first.png', 'second.png', 'third.png'].map(
+      (name) =>
+        new File([Buffer.from(squarePngBase64, 'base64')], name, {
+          type: 'image/png',
+        })
+    )
+    const input = container.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement
+    assert.equal(input.multiple, true)
+    for (const selection of [files.slice(0, 2), files.slice(2)]) {
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        value: selection,
+      })
+      await act(async () =>
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      )
+    }
+    assert.equal(
+      container.querySelectorAll('img[alt="Reference image"]').length,
+      3
+    )
+    const removals = container.querySelectorAll<HTMLButtonElement>(
+      '[aria-label^="Remove reference image "]'
+    )
+    await act(async () => removals[1].click())
+    assert.equal(
+      container.querySelectorAll('img[alt="Reference image"]').length,
+      2
+    )
+    await act(async () =>
+      setTextareaValue('Combine the two remaining references')
+    )
+    await act(async () => action('Generate image').click())
+    assert.equal(requests.length, 1)
+    assert.deepEqual(
+      referenceImageFiles(requests[0].reference).map((file) => file.name),
+      ['first.png', 'third.png']
+    )
   })
 
   test('clears the reference when starting new or switching the signed-in account', async () => {

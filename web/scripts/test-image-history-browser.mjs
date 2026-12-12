@@ -170,6 +170,18 @@ try {
       },
       49
     )
+    const editingBatch = await window.batchTest.loadImageBatch(49)
+    await window.batchTest.saveImageBatch(
+      {
+        ...editingBatch,
+        ownerId: 50,
+        reference: [
+          new File(['first-reference'], 'first.png', { type: 'image/png' }),
+          new File(['second-reference'], 'second.png', { type: 'image/png' }),
+        ],
+      },
+      50
+    )
     return {
       overTwenty: overTwenty.map((entry) => entry.id),
       largeCount: overHundredMiB.length,
@@ -202,11 +214,16 @@ try {
   const editingAfterReload = await page.evaluate(async () => {
     const [image] = await window.historyTest.loadImageHistory(49)
     const batch = await window.batchTest.loadImageBatch(49)
-    const otherOwner = await window.batchTest.loadImageBatch(50)
+    const multiple = await window.batchTest.loadImageBatch(50)
+    const otherOwner = await window.batchTest.loadImageBatch(51)
     return {
       image: image.lineage,
       batch: batch.lineage,
       referenceType: batch.reference.type,
+      referenceContents: await Promise.all(
+        multiple.reference.map((file) => file.text())
+      ),
+      multipleLineage: multiple.lineage,
       otherOwner,
     }
   })
@@ -217,6 +234,11 @@ try {
     ['Keep the red logo', 'Blue sky']
   )
   assert.equal(editingAfterReload.referenceType, 'image/png')
+  assert.deepEqual(editingAfterReload.referenceContents, [
+    'first-reference',
+    'second-reference',
+  ])
+  assert.deepEqual(editingAfterReload.multipleLineage, editingAfterReload.batch)
   assert.equal(editingAfterReload.otherOwner, null)
   assert.deepEqual(errors, [])
   console.log(

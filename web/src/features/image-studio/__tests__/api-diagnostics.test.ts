@@ -160,6 +160,10 @@ test('image edit clients send ancestry only with an explicit reference, never as
   const reference = new File(['fixture'], 'reference.png', {
     type: 'image/png',
   })
+  const references = [
+    reference,
+    new File(['second fixture'], 'second.png', { type: 'image/png' }),
+  ]
   const calls: InternalAxiosRequestConfig[] = []
   api.defaults.adapter = async (config) => {
     calls.push(config)
@@ -172,7 +176,7 @@ test('image edit clients send ancestry only with an explicit reference, never as
     }
   }
   const signal = new AbortController().signal
-  await generateImage('blue sky', 'portrait', signal, '0', reference, context)
+  await generateImage('blue sky', 'portrait', signal, '0', references, context)
   await submitImageTask(
     'fixture-task',
     'fixture-browser',
@@ -180,7 +184,7 @@ test('image edit clients send ancestry only with an explicit reference, never as
     'portrait',
     '0',
     signal,
-    reference,
+    references,
     context
   )
   await submitImageTask(
@@ -200,9 +204,19 @@ test('image edit clients send ancestry only with an explicit reference, never as
     assert.equal(call.data.get('context'), JSON.stringify(context))
     assert.equal(call.data.get('prompt'), 'blue sky')
     assert.equal(call.data.get('aspect'), 'portrait')
+    assert.deepEqual(
+      await Promise.all(
+        call.data.getAll('image').map((file) => {
+          assert.ok(file instanceof File)
+          return file.text()
+        })
+      ),
+      ['fixture', 'second fixture']
+    )
     assert.deepEqual([...call.data.keys()].sort(), [
       'aspect',
       'context',
+      'image',
       'image',
       'prompt',
     ])

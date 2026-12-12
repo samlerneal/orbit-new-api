@@ -31,6 +31,7 @@ import {
   revokeImageObjectUrl,
 } from './image-generation'
 import { loadImageHistory } from './image-history'
+import { referenceImageFiles, type ImageReferences } from './image-references'
 
 export type ImageBatchScope = {
   ownerId: number | null
@@ -459,7 +460,7 @@ export function createRecoverableImageBatch(
     generate: (
       prompt: string,
       aspect: ImageAspect,
-      reference?: File,
+      reference?: ImageReferences,
       total = 1,
       source?: ImageEditSource
     ) =>
@@ -479,7 +480,9 @@ export function createRecoverableImageBatch(
           paused()
           return false
         }
-        if (source && !reference) throw new Error(imageContextError)
+        if (source && !referenceImageFiles(reference).length) {
+          throw new Error(imageContextError)
+        }
         const lineage = createImageLineage(
           prompt,
           aspect,

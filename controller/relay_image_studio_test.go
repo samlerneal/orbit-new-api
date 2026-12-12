@@ -185,6 +185,8 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 			require.NoError(t, db.Model(&model.User{}).Where("id = ?", userID).Updates(map[string]any{"quota": initialQuota, "used_quota": 0, "request_count": 0, "setting": `{"billing_preference":"wallet_only"}`}).Error)
 			var encoded bytes.Buffer
 			require.NoError(t, png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, tc.width, tc.height))))
+			var extraReference bytes.Buffer
+			require.NoError(t, png.Encode(&extraReference, image.NewNRGBA(image.Rect(0, 0, 32, 48))))
 			response := fmt.Sprintf(`{"size":"%dx%d","data":[{"b64_json":"%s"}],"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}`, tc.width, tc.height, base64.StdEncoding.EncodeToString(encoded.Bytes()))
 			var sends atomic.Int32
 			path := "/pg/images/generations"
@@ -201,12 +203,17 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 						assert.Equal(t, tc.size, request.PostForm.Get("size"))
 						assert.Equal(t, "1", request.PostForm.Get("n"))
 						assert.Equal(t, "low", request.PostForm.Get("quality"))
-						file, _, err := request.FormFile("image")
-						if assert.NoError(t, err) {
-							defer file.Close()
-							actual, err := io.ReadAll(file)
-							assert.NoError(t, err)
-							assert.Equal(t, encoded.Bytes(), actual)
+						if assert.Len(t, request.MultipartForm.File["image[]"], 2) {
+							for index, header := range request.MultipartForm.File["image[]"] {
+								file, err := header.Open()
+								if !assert.NoError(t, err) {
+									continue
+								}
+								actual, err := io.ReadAll(file)
+								assert.NoError(t, err)
+								assert.NoError(t, file.Close())
+								assert.Equal(t, [][]byte{encoded.Bytes(), extraReference.Bytes()}[index], actual)
+							}
 						}
 					}
 				} else {
@@ -244,7 +251,7 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 			request := httptest.NewRequest(http.MethodPost, "/pg/images/generations", bytes.NewBufferString(fmt.Sprintf(`{"prompt":"safe scene","aspect":"%s"}`, tc.aspect)))
 			request.Header.Set("Content-Type", gin.MIMEJSON)
 			if tc.edit {
-				request = studioEditTestRequest(t, tc.aspect, encoded.Bytes())
+				request = studioEditTestRequest(t, tc.aspect, encoded.Bytes(), extraReference.Bytes())
 			}
 			recorder := httptest.NewRecorder()
 			if strings.HasPrefix(tc.name, "spool ") {
@@ -322,16 +329,18 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 	}
 }
 
-func studioEditTestRequest(t *testing.T, aspect string, reference []byte) *http.Request {
+func studioEditTestRequest(t *testing.T, aspect string, references ...[]byte) *http.Request {
 	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	require.NoError(t, writer.WriteField("prompt", "safe scene"))
 	require.NoError(t, writer.WriteField("aspect", aspect))
-	part, err := writer.CreateFormFile("image", "reference.png")
-	require.NoError(t, err)
-	_, err = part.Write(reference)
-	require.NoError(t, err)
+	for _, reference := range references {
+		part, err := writer.CreateFormFile("image", "reference.png")
+		require.NoError(t, err)
+		_, err = part.Write(reference)
+		require.NoError(t, err)
+	}
 	require.NoError(t, writer.Close())
 	request := httptest.NewRequest(http.MethodPost, "/pg/images/edits", &body)
 	request.Header.Set("Content-Type", writer.FormDataContentType())

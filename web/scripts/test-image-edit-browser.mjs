@@ -14,6 +14,7 @@ const { chromium } = requireFromWeb(
   process.env.PLAYWRIGHT_MODULE_PATH || 'playwright'
 )
 const { createRsbuild } = requireFromWeb('@rsbuild/core')
+const { pluginTailwindcss } = requireFromWeb('@rsbuild/plugin-tailwindcss')
 const temporaryDirectory = await mkdtemp(
   path.join(os.tmpdir(), 'orbit-image-edit-browser-')
 )
@@ -23,6 +24,7 @@ try {
   const builder = await createRsbuild({
     cwd: webDirectory,
     rsbuildConfig: {
+      plugins: [pluginTailwindcss({ optimize: false })],
       source: {
         entry: {
           edit: path.join(
@@ -33,8 +35,8 @@ try {
       },
       resolve: { alias: { '@': path.join(webDirectory, 'src') } },
       output: {
-        distPath: { root: temporaryDirectory, js: '.', jsAsync: '.' },
-        filename: { js: '[name].js' },
+        distPath: { root: temporaryDirectory, js: '.', jsAsync: '.', css: '.' },
+        filename: { js: '[name].js', css: '[name].css' },
       },
       performance: {
         buildCache: false,
@@ -64,14 +66,16 @@ try {
     if (url.pathname === '/') {
       return route.fulfill({
         contentType: 'text/html; charset=utf-8',
-        body: '<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>',
+        body: '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/edit.css"></head><body></body></html>',
       })
     }
     const name = path.basename(url.pathname)
-    if (!name.endsWith('.js')) return route.abort()
+    if (!name.endsWith('.js') && !name.endsWith('.css')) return route.abort()
     try {
       return route.fulfill({
-        contentType: 'application/javascript; charset=utf-8',
+        contentType: name.endsWith('.css')
+          ? 'text/css'
+          : 'application/javascript; charset=utf-8',
         body: await readFile(path.join(temporaryDirectory, name)),
       })
     } catch {
@@ -199,9 +203,154 @@ try {
       .count(),
     1
   )
+  // The prompt action is part of the result action row, immediately after Edit.
+  const promptAction = page.getByRole('button', {
+    name: 'View image prompt',
+    exact: true,
+  })
+  const editAction = page.getByRole('button', {
+    name: 'Edit image',
+    exact: true,
+  })
+  const editBox = await editAction.boundingBox()
+  const promptBox = await promptAction.boundingBox()
+  assert.ok(promptBox.x > editBox.x)
+  assert.ok(Math.abs(promptBox.y - editBox.y) < 2)
+  await promptAction.click()
+  await page
+    .getByRole('dialog')
+    .getByText('Legacy portrait', { exact: true })
+    .waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+
+  // Append to an explicitly selected base, then delete only the extra image.
+  const dataUrls = await page.evaluate(() =>
+    Array.from({ length: 8 }, (_, index) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 64
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = `hsl(${index * 40} 80% 50%)`
+      ctx.fillRect(0, 0, 64, 64)
+      return canvas.toDataURL('image/png').split(',')[1]
+    })
+  )
+  const uploads = dataUrls.map((data, index) => ({
+    name: `reference-${index}.png`,
+    mimeType: 'image/png',
+    buffer: Buffer.from(data, 'base64'),
+  }))
+  const upload = page.locator('input[type=file]')
+  assert.equal(await upload.getAttribute('multiple'), '')
+  await upload.setInputFiles([uploads[0]])
+  await page.waitForFunction(
+    () => document.querySelectorAll('img[alt="Reference image"]').length === 2
+  )
+  await page
+    .getByRole('button', { name: /^Remove (reference|editing base) image/ })
+    .nth(1)
+    .click()
+  assert.equal(
+    await page.getByAltText('Reference image', { exact: true }).count(),
+    1
+  )
+  await upload.setInputFiles([uploads[1]])
+  await page.waitForFunction(
+    () => document.querySelectorAll('img[alt="Reference image"]').length === 2
+  )
+  await submit('Apply the reference palette', 1)
+  const appended = (await page.evaluate(() => window.imageEditFixture.calls))[0]
+  assert.equal(appended.referenceHashes.length, 2)
+  assert.deepEqual(
+    appended.context.map((turn) => turn.prompt),
+    ['Legacy portrait']
+  )
+
+  // Eight plain references: no visible numbering, upper-right remove buttons,
+  // no inner focus border, responsive in both themes.
+  await upload.setInputFiles(uploads)
+  await page.waitForFunction(
+    () => document.querySelectorAll('img[alt="Reference image"]').length === 8
+  )
+  const removeNames = await page
+    .getByRole('button', { name: /^Remove reference image / })
+    .evaluateAll((buttons) =>
+      buttons.map((button) => button.getAttribute('aria-label'))
+    )
+  assert.equal(new Set(removeNames).size, 8)
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 })
+    for (const dark of [false, true]) {
+      await page.evaluate(
+        (dark) => document.documentElement.classList.toggle('dark', dark),
+        dark
+      )
+      await page.getByRole('textbox', { name: 'Prompt', exact: true }).focus()
+      const layout = await page.evaluate(() => {
+        const input = document.querySelector('textarea')
+        const style = getComputedStyle(input)
+        const composer = input.closest('[data-image-studio-composer]')
+        const references = [
+          ...composer.querySelectorAll('img[alt="Reference image"]'),
+        ].map((image) => {
+          const thumbnail = image.getBoundingClientRect()
+          const button = image.parentElement
+            .querySelector('button')
+            .getBoundingClientRect()
+          return {
+            right: thumbnail.right - button.right,
+            top: button.top - thumbnail.top,
+            text: image.parentElement.textContent,
+          }
+        })
+        return {
+          outline: style.outlineStyle,
+          border: style.borderTopWidth,
+          radius: getComputedStyle(composer).borderRadius,
+          overflow: document.body.scrollWidth > innerWidth,
+          references,
+          versionLabels: [
+            ...document.querySelectorAll(
+              'button[aria-label^="View image version "]'
+            ),
+          ].map((button) => button.textContent),
+        }
+      })
+      assert.equal(layout.outline, 'none')
+      assert.equal(layout.border, '0px')
+      assert.ok(parseFloat(layout.radius) > 0)
+      assert.equal(layout.overflow, false)
+      assert.ok(
+        layout.references.every(
+          (item) =>
+            Math.abs(item.right) < 2 &&
+            Math.abs(item.top) < 2 &&
+            item.text.trim() === ''
+        )
+      )
+      assert.ok(layout.versionLabels.every((text) => text.trim() === ''))
+      if (process.env.IMAGE_UI_SCREENSHOT_DIRECTORY) {
+        await page.screenshot({
+          path: path.join(
+            process.env.IMAGE_UI_SCREENSHOT_DIRECTORY,
+            `references-${width}-${dark ? 'dark' : 'light'}.png`
+          ),
+          fullPage: true,
+        })
+      }
+    }
+  }
+  await page
+    .getByRole('button', { name: 'Remove reference image 4', exact: true })
+    .focus()
+  await page.keyboard.press('Enter')
+  assert.equal(
+    await page.getByAltText('Reference image', { exact: true }).count(),
+    7
+  )
   assert.deepEqual(errors, [])
   console.log(
-    'PASS: full browser editing branches, exact reference bytes, grouped versions, reload and view/edit separation; model requests=0'
+    'PASS: edit ancestry, ordered multi-reference upload, selective removal, prompt action, borderless focus and mobile/desktop themes; model requests=0'
   )
 } catch (error) {
   if (page) {

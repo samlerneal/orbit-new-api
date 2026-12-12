@@ -13,36 +13,39 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/gin-gonic/gin"
 	_ "golang.org/x/image/webp"
 )
 
-const imageStudioReferenceMaxBytes = 10 * 1024 * 1024
+const imageStudioReferenceMaxBytes = constant.ImageStudioReferenceMaxBytes
 const imageStudioReferenceMaxEdge = 4096
 
-// Parse a bounded, single-image form in memory. Never trust client filenames,
+// Parse bounded references in order, in memory. Never trust client filenames,
 // MIME types or pricing parameters, and never fetch client-supplied URLs.
 func normalizeImageStudioEdit(c *gin.Context) error {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, imageStudioReferenceMaxBytes+imageStudioContextMaxBytes+64*1024)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, constant.ImageStudioRequestMaxBytes)
 	reader, err := c.Request.MultipartReader()
 	if err != nil {
 		return errors.New("invalid image form")
 	}
 	fields := make(map[string]string, 2)
-	var reference []byte
+	var references [][]byte
+	var formats []string
+	totalBytes := 0
 	for count := 0; ; count++ {
 		part, err := reader.NextPart()
 		if err == io.EOF {
 			break
 		}
-		if err != nil || count >= 4 {
+		if err != nil || count >= constant.ImageStudioMaxReferences+3 {
 			return errors.New("invalid image form")
 		}
 		name := part.FormName()
 		limit := int64(imageStudioPromptLimit * 4)
 		if name == "image" {
-			if reference != nil || part.FileName() == "" {
-				return errors.New("one reference image is required")
+			if len(references) >= constant.ImageStudioMaxReferences || part.FileName() == "" {
+				return errors.New("invalid reference image count")
 			}
 			limit = imageStudioReferenceMaxBytes
 		} else if (name != "prompt" && name != "aspect" && name != "context") || part.FileName() != "" {
@@ -61,20 +64,27 @@ func normalizeImageStudioEdit(c *gin.Context) error {
 			return errors.New("invalid image form")
 		}
 		if name == "image" {
-			reference = data
+			totalBytes += len(data)
+			if totalBytes > constant.ImageStudioReferencesMaxBytes {
+				return errors.New("reference images exceed total limit")
+			}
+			config, format, err := image.DecodeConfig(bytes.NewReader(data))
+			if err != nil || (format != "png" && format != "jpeg" && format != "webp") ||
+				config.Width <= 0 || config.Height <= 0 || config.Width > imageStudioReferenceMaxEdge || config.Height > imageStudioReferenceMaxEdge {
+				return errors.New("invalid reference image")
+			}
+			// Validate actual bytes, including references after the first one.
+			if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+				return errors.New("invalid reference image")
+			}
+			references = append(references, data)
+			formats = append(formats, format)
 		} else {
 			fields[name] = string(data)
 		}
 	}
-	config, format, err := image.DecodeConfig(bytes.NewReader(reference))
-	if err != nil || (format != "png" && format != "jpeg" && format != "webp") ||
-		config.Width <= 0 || config.Height <= 0 || config.Width > imageStudioReferenceMaxEdge || config.Height > imageStudioReferenceMaxEdge {
-		return errors.New("invalid reference image")
-	}
-	// Header-only checks accept truncated or corrupt files. Decode within the
-	// already-validated pixel bound before any upstream request or pre-charge.
-	if _, _, err := image.Decode(bytes.NewReader(reference)); err != nil {
-		return errors.New("invalid reference image")
+	if len(references) == 0 {
+		return errors.New("reference image required")
 	}
 	spec, err := imageStudioSpecification(c, fields["prompt"], fields["aspect"])
 	if err != nil {
@@ -83,6 +93,13 @@ func normalizeImageStudioEdit(c *gin.Context) error {
 	spec.Prompt, err = imageStudioEditPrompt(fields["prompt"], fields["aspect"], fields["context"])
 	if err != nil {
 		return err
+	}
+	if len(references) > 1 {
+		guidance := "输入包含多张参考图片，请根据本轮要求使用各图的内容、人物、风格或构图，不要忽略后续参考图。"
+		if fields["context"] != "" {
+			guidance += "第一张是本轮所选版本的底图，其余是本轮新增参考图；历史要求只属于底图的祖先分支。"
+		}
+		spec.Prompt = guidance + "\n" + spec.Prompt
 	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -95,15 +112,17 @@ func normalizeImageStudioEdit(c *gin.Context) error {
 			return err
 		}
 	}
-	header := make(textproto.MIMEHeader)
-	header.Set("Content-Disposition", `form-data; name="image"; filename="reference.`+format+`"`)
-	header.Set("Content-Type", "image/"+format)
-	part, err := writer.CreatePart(header)
-	if err != nil {
-		return err
-	}
-	if _, err := part.Write(reference); err != nil {
-		return err
+	for index, reference := range references {
+		header := make(textproto.MIMEHeader)
+		header.Set("Content-Disposition", `form-data; name="image"; filename="reference.`+formats[index]+`"`)
+		header.Set("Content-Type", "image/"+formats[index])
+		part, err := writer.CreatePart(header)
+		if err != nil {
+			return err
+		}
+		if _, err := part.Write(reference); err != nil {
+			return err
+		}
 	}
 	if err := writer.Close(); err != nil {
 		return err

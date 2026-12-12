@@ -11,6 +11,7 @@ import (
 	"regexp"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -73,7 +74,7 @@ func SubmitImageStudioTask(dispatch http.Handler, edit bool) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 12*1024*1024))
+		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, constant.ImageStudioRequestMaxBytes))
 		if err != nil {
 			imageTaskError(c, service.ErrImageTaskInvalid)
 			return

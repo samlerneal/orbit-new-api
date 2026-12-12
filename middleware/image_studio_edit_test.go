@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestImageStudioEditValidatesSingleReferenceBeforeRelay(t *testing.T) {
+func TestImageStudioEditValidatesReferencesBeforeRelay(t *testing.T) {
 	var pngBytes, jpegBytes, largePixels bytes.Buffer
 	require.NoError(t, png.Encode(&pngBytes, image.NewNRGBA(image.Rect(0, 0, 32, 48))))
 	require.NoError(t, jpeg.Encode(&jpegBytes, image.NewRGBA(image.Rect(0, 0, 48, 32)), nil))
@@ -33,7 +33,9 @@ func TestImageStudioEditValidatesSingleReferenceBeforeRelay(t *testing.T) {
 		{"jpeg portrait", "portrait", "", jpegBytes.Bytes(), 1, true},
 		{"landscape", "landscape", "", pngBytes.Bytes(), 1, true},
 		{"missing", "square", "", nil, 0, false},
-		{"two images", "square", "", pngBytes.Bytes(), 2, false},
+		{"two images", "square", "", pngBytes.Bytes(), 2, true},
+		{"eight images", "square", "", pngBytes.Bytes(), 8, true},
+		{"too many images", "square", "", pngBytes.Bytes(), 9, false},
 		{"forged png", "square", "", []byte("<svg onload='malicious'/>"), 1, false},
 		{"truncated", "square", "", pngBytes.Bytes()[:40], 1, false},
 		{"too many bytes", "square", "", make([]byte, imageStudioReferenceMaxBytes+1), 1, false},
@@ -81,7 +83,7 @@ func TestImageStudioEditValidatesSingleReferenceBeforeRelay(t *testing.T) {
 			assert.Contains(t, form.Value["prompt"][0], "\n本轮修改要求：change color")
 			assert.NotContains(t, form.Value["prompt"][0], "将完整场景重新构图")
 			assert.Equal(t, tc.aspect == "square", common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization))
-			require.Len(t, form.File["image"], 1)
+			require.Len(t, form.File["image"], tc.count)
 			file := form.File["image"][0]
 			assert.True(t, strings.HasPrefix(file.Filename, "reference."))
 			stream, err := file.Open()
@@ -147,6 +149,64 @@ func TestImageStudioEditMultipartCarriesContextWithoutChangingReferenceOrBilling
 			actual, err := io.ReadAll(file)
 			require.NoError(t, err)
 			assert.Equal(t, imageBytes.Bytes(), actual)
+		})
+	}
+}
+
+func TestImageStudioEditPreservesEveryReferenceAndRejectsInvalidLaterFiles(t *testing.T) {
+	var pngBytes, jpegBytes bytes.Buffer
+	require.NoError(t, png.Encode(&pngBytes, image.NewNRGBA(image.Rect(0, 0, 32, 48))))
+	require.NoError(t, jpeg.Encode(&jpegBytes, image.NewRGBA(image.Rect(0, 0, 48, 32)), nil))
+	largeReference := make([]byte, constant.ImageStudioReferenceMaxBytes)
+	copy(largeReference, pngBytes.Bytes())
+	for _, tc := range []struct {
+		name   string
+		images [][]byte
+		valid  bool
+	}{
+		{"ordered mixed formats", [][]byte{pngBytes.Bytes(), jpegBytes.Bytes()}, true},
+		{"corrupt second reference", [][]byte{pngBytes.Bytes(), []byte("not an image")}, false},
+		{"total exactly twenty MiB", [][]byte{largeReference, largeReference}, true},
+		{"total exceeds twenty MiB", [][]byte{largeReference, largeReference, pngBytes.Bytes()}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body bytes.Buffer
+			writer := multipart.NewWriter(&body)
+			require.NoError(t, writer.WriteField("prompt", "Use the added reference for the background"))
+			require.NoError(t, writer.WriteField("aspect", "landscape"))
+			require.NoError(t, writer.WriteField("context", `[{"prompt":"Keep the red logo","aspect":"square"}]`))
+			for _, data := range tc.images {
+				part, err := writer.CreateFormFile("image", "untrusted.png")
+				require.NoError(t, err)
+				_, err = part.Write(data)
+				require.NoError(t, err)
+			}
+			require.NoError(t, writer.Close())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/pg/images/edits", &body)
+			c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+			defer common.CleanupBodyStorage(c)
+			err := normalizeImageStudioEdit(c)
+			if !tc.valid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			form, err := common.ParseMultipartFormReusable(c)
+			require.NoError(t, err)
+			defer form.RemoveAll()
+			require.Len(t, form.File["image"], len(tc.images))
+			for i, header := range form.File["image"] {
+				file, err := header.Open()
+				require.NoError(t, err)
+				got, err := io.ReadAll(file)
+				require.NoError(t, err)
+				require.NoError(t, file.Close())
+				assert.Equal(t, tc.images[i], got)
+			}
+			assert.Equal(t, []string{"1"}, form.Value["n"])
+			assert.Contains(t, form.Value["prompt"][0], "第一张是本轮所选版本的底图")
+			assert.Contains(t, form.Value["prompt"][0], "Keep the red logo")
 		})
 	}
 }
