@@ -575,7 +575,14 @@ test('paused draft preserves multiple references and branch; edited quantity sta
     },
     f.dependencies
   )
-  await batch.generate('blue sky', 'square', [file, second], 5, source)
+  await batch.generate(
+    'blue sky',
+    'square',
+    [file, second],
+    5,
+    source,
+    'gpt-image-2.6-sunburst'
+  )
   const series = f.record?.lineage?.seriesId
   f.setVisible(true)
   await batch.recover()
@@ -583,9 +590,9 @@ test('paused draft preserves multiple references and branch; edited quantity sta
   const restoredReferences = batch.getState().draft?.reference
   assert.ok(Array.isArray(restoredReferences))
   assert.equal(restoredReferences.length, 2)
-  assert.equal(batch.getState().draft?.model, 'gpt-image-2')
+  assert.equal(batch.getState().draft?.model, 'gpt-image-2.6-sunburst')
   await batch.updateDraft({
-    model: 'gpt-image-2',
+    model: 'gpt-image-2.5-flare',
     prompt: 'green sky',
     aspect: 'square',
     total: 2,
@@ -595,6 +602,11 @@ test('paused draft preserves multiple references and branch; edited quantity sta
   batch.setSuccessHandler(f.saveImage)
   assert.equal(await batch.resume(), true)
   assert.equal(f.history.length, 3)
+  assert.deepEqual(f.history.map((image) => image.model).sort(), [
+    'gpt-image-2.5-flare',
+    'gpt-image-2.5-flare',
+    'gpt-image-2.6-sunburst',
+  ])
   assert.ok(f.history.every((image) => image.lineage?.seriesId === series))
   assert.deepEqual(
     f.history.at(-1)?.lineage?.context.map((turn) => turn.prompt),

@@ -63,6 +63,8 @@
     "{{method}} {{route}}": "{{method}} {{route}}",
     "{{modality}} not supported": "不支持 {{modality}}",
     "{{modality}} supported": "支持 {{modality}}",
+    "{{model}} (Fast)": "{{model}}（快速版）",
+    "{{model}} (Precision)": "{{model}}（精细版）",
     "{{n}} model(s) selected": "已选 {{n}} 个模型",
     "{{processed}} of {{total}} log entries processed.": "已处理 {{processed}} / {{total}} 条日志。",
     "{{success}} succeeded, {{failed}} failed": "{{success}} 个成功，{{failed}} 个失败",

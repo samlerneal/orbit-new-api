@@ -50,6 +50,13 @@ import {
 } from '@/components/ui/input-group'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import {
+  DEFAULT_IMAGE_MODEL,
+  LEGACY_IMAGE_MODEL,
+  studioImageModels,
+  isStudioImageModel,
+  type StudioImageModel,
+} from '@/lib/image-studio-models'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -122,6 +129,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   const promptInput = useRef<HTMLTextAreaElement>(null)
   const [prompt, setPrompt] = useState('')
   const [submittedPrompt, setSubmittedPrompt] = useState('')
+  const [model, setModel] = useState<StudioImageModel>(DEFAULT_IMAGE_MODEL)
   const [aspect, setAspect] = useState<ImageAspect>('square')
   const [sizeOpen, setSizeOpen] = useState(false)
   const [bookmarkOpen, setBookmarkOpen] = useState(false)
@@ -288,6 +296,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     draftEdited.current = false
     setPrompt(state.draft.prompt)
     setSubmittedPrompt(state.draft.prompt)
+    setModel(state.draft.model)
     setAspect(state.draft.aspect)
     setQuantity(state.draft.quantity ?? String(state.draft.total))
     restoreReferences(
@@ -306,7 +315,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     }
     draftEdited.current = false
     void updateDraft?.({
-      model: 'gpt-image-2',
+      model,
       prompt,
       aspect,
       total: Number.isFinite(count) ? count : 0,
@@ -318,6 +327,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     })
   }, [
     draftRevision,
+    model,
     prompt,
     aspect,
     count,
@@ -335,6 +345,9 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   const editHistory = async (image: ImageHistoryItem) => {
     if (await referenceImage.selectVersion(image)) {
       markDraftEdited()
+      setModel(
+        isStudioImageModel(image.model) ? image.model : LEGACY_IMAGE_MODEL
+      )
       setAspect(image.aspect === 'xiaohongshu' ? 'portrait' : image.aspect)
       setGalleryOpen(false)
       promptInput.current?.focus()
@@ -344,6 +357,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     markDraftEdited()
     referenceImage.clear()
     setPrompt(image.prompt)
+    setModel(isStudioImageModel(image.model) ? image.model : LEGACY_IMAGE_MODEL)
     setAspect(image.aspect === 'xiaohongshu' ? 'portrait' : image.aspect)
     setGalleryOpen(false)
   }
@@ -401,7 +415,8 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
       aspect,
       references.length ? references : undefined,
       count,
-      source
+      source,
+      model
     )
   }
   const historyProps = {
@@ -574,6 +589,11 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                               (await referenceImage.selectVersion(image))
                             ) {
                               markDraftEdited()
+                              setModel(
+                                isStudioImageModel(image.model)
+                                  ? image.model
+                                  : LEGACY_IMAGE_MODEL
+                              )
                               // The retired 3:4 preset remains readable history,
                               // but a new edit uses an available output preset.
                               setAspect(
@@ -601,6 +621,11 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                             markDraftEdited()
                             referenceImage.clear()
                             setPrompt(displayedPrompt)
+                            setModel(
+                              isStudioImageModel(metadata.model)
+                                ? metadata.model
+                                : LEGACY_IMAGE_MODEL
+                            )
                             setAspect(
                               metadata.aspect === 'xiaohongshu'
                                 ? 'portrait'
@@ -870,13 +895,32 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                 >
                   <NativeSelect
                     aria-label={t('Model')}
-                    defaultValue='gpt-image-2'
+                    value={model}
+                    onChange={(event) => {
+                      const next = event.currentTarget.value
+                      if (isStudioImageModel(next) && next !== model) {
+                        markDraftEdited()
+                        setModel(next)
+                      }
+                    }}
                     disabled={isGenerating}
-                    className='max-w-40 min-w-28 flex-1 [&>select]:h-9 [&>select]:rounded-full [&>select]:text-xs sm:[&>select]:text-sm pointer-coarse:[&>select]:h-11'
+                    className='max-w-full min-w-0 basis-full sm:max-w-72 sm:min-w-52 sm:flex-1 [&>select]:h-9 [&>select]:rounded-full [&>select]:text-xs sm:[&>select]:text-sm pointer-coarse:[&>select]:h-11'
                   >
-                    <NativeSelectOption value='gpt-image-2'>
-                      GPT Image 2
-                    </NativeSelectOption>
+                    {studioImageModels.map((entry) => {
+                      let label: string = entry.label
+                      if (entry.mode === 'precision') {
+                        label = t('{{model}} (Precision)', {
+                          model: entry.label,
+                        })
+                      } else if (entry.mode === 'fast') {
+                        label = t('{{model}} (Fast)', { model: entry.label })
+                      }
+                      return (
+                        <NativeSelectOption key={entry.id} value={entry.id}>
+                          {label}
+                        </NativeSelectOption>
+                      )
+                    })}
                   </NativeSelect>
                   <Button
                     variant='outline'

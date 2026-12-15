@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 
 import {
+  LEGACY_IMAGE_MODEL,
+  type StudioImageModel,
+} from '@/lib/image-studio-models'
+
+import {
   imageDiagnosticContext,
   imageDiagnosticErrorName,
   ImageRequestError,
@@ -51,7 +56,8 @@ export type ImageGenerationRequest = (
   aspect: ImageAspect,
   signal: AbortSignal,
   reference?: ImageReferences,
-  context?: ImageContextTurn[]
+  context?: ImageContextTurn[],
+  model?: StudioImageModel
 ) => Promise<ImageGenerationResponse>
 
 export type ImageGenerationSuccessHandler = (
@@ -85,7 +91,8 @@ export function createImageGenerationLifecycle(
     aspect: ImageAspect,
     reference?: ImageReferences,
     count = 1,
-    source?: ImageEditSource
+    source?: ImageEditSource,
+    model: StudioImageModel = LEGACY_IMAGE_MODEL
   ) => {
     if (controller) return false
     if (
@@ -129,7 +136,8 @@ export function createImageGenerationLifecycle(
           aspect,
           activeController.signal,
           reference,
-          source?.context
+          source?.context,
+          model
         )
         if (controller !== activeController) return false
         diagnosticContext = imageDiagnosticContext(
@@ -158,6 +166,7 @@ export function createImageGenerationLifecycle(
         const generationId = crypto.randomUUID()
         const imageUrl = URL.createObjectURL(blob)
         const generatedImage = {
+          model,
           lineage,
           aspect,
           blob,

@@ -55,6 +55,7 @@ import {
   formatUptimePct,
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
+import { isStudioImageModel } from '@/lib/image-studio-models'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
@@ -708,7 +709,7 @@ function PriceSection(props: {
         <SectionTitle>{t('Base Price')}</SectionTitle>
         <div className='flex items-baseline justify-between'>
           <span className='text-muted-foreground text-sm'>
-            {props.model.model_name === 'gpt-image-2'
+            {isStudioImageModel(props.model.model_name)
               ? t('Per image')
               : t('Per request')}
           </span>

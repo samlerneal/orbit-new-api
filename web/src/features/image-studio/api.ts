@@ -1,4 +1,8 @@
 import { api, getFreshAuthHeaders, type ApiRequestConfig } from '@/lib/api'
+import {
+  isStudioImageModel,
+  type StudioImageModel,
+} from '@/lib/image-studio-models'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -58,8 +62,12 @@ export async function generateImage(
   signal: AbortSignal,
   fundingRevision: string,
   reference?: ImageReferences,
-  context?: ImageContextTurn[]
+  context?: ImageContextTurn[],
+  model?: StudioImageModel
 ): Promise<ImageGenerationResponse> {
+  if (model !== undefined && !isStudioImageModel(model)) {
+    throw new Error('Unsupported image model')
+  }
   if (!isSelectableImageAspect(aspect)) {
     throw new Error('Unsupported image aspect')
   }
@@ -71,14 +79,18 @@ export async function generateImage(
     skipAuthRefresh: true,
     headers: { 'X-Image-Studio-Funding-Revision': fundingRevision },
   }
-  let body: FormData | { prompt: string; aspect: ImageAspect } = {
+  let body:
+    | FormData
+    | { prompt: string; aspect: ImageAspect; model?: StudioImageModel } = {
     prompt,
     aspect,
+    model,
   }
   if (reference) {
     body = new FormData()
     body.append('prompt', prompt)
     body.append('aspect', aspect)
+    if (model) body.append('model', model)
     for (const file of referenceImageFiles(reference)) {
       body.append('image', file)
     }

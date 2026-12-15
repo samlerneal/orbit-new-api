@@ -1,6 +1,10 @@
 import { isAxiosError } from 'axios'
 
 import { api, type ApiRequestConfig } from '@/lib/api'
+import {
+  isStudioImageModel,
+  type StudioImageModel,
+} from '@/lib/image-studio-models'
 
 import { prepareImageStudioRequest } from './api'
 import { imageDiagnosticContext } from './lib/image-diagnostics'
@@ -65,8 +69,12 @@ export async function submitImageTask(
   fundingRevision: string,
   signal: AbortSignal,
   reference?: ImageReferences,
-  context?: ImageContextTurn[]
+  context?: ImageContextTurn[],
+  model?: StudioImageModel
 ): Promise<void> {
+  if (model !== undefined && !isStudioImageModel(model)) {
+    throw new Error('Unsupported image model')
+  }
   if (!isSelectableImageAspect(aspect)) {
     throw new Error('Unsupported image aspect')
   }
@@ -77,14 +85,18 @@ export async function submitImageTask(
     'X-Image-Task-Id': id,
     'X-Image-Studio-Funding-Revision': fundingRevision,
   }
-  let body: FormData | { prompt: string; aspect: ImageAspect } = {
+  let body:
+    | FormData
+    | { prompt: string; aspect: ImageAspect; model?: StudioImageModel } = {
     prompt,
     aspect,
+    model,
   }
   if (files.length) {
     body = new FormData()
     body.append('prompt', prompt)
     body.append('aspect', aspect)
+    if (model) body.append('model', model)
     for (const file of files) {
       body.append('image', file)
     }

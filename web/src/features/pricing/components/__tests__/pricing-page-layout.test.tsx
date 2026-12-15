@@ -221,6 +221,44 @@ describe('public pricing page layout', () => {
     }
   })
 
+  test('shows only configured studio models in catalog order at their own prices', async () => {
+    const names = [
+      'gpt-image-2.6-sunburst',
+      'gpt-image-2.6-flare',
+      'gpt-image-2.5-sunburst',
+      'gpt-image-2.5-flare',
+      'gpt-image-2',
+    ]
+    const models = names.map((name, i) => ({
+      ...imageModel,
+      id: 110 + i,
+      model_name: name,
+      model_price: (3 + i) / 700,
+    }))
+    await renderLayout({
+      models: [
+        ...[...models].reverse(),
+        { ...imageModel, model_name: 'gpt-image-2.6-other' },
+      ],
+      usdExchangeRate: 7,
+    })
+    const rows = [
+      ...container.querySelectorAll(
+        '[data-pricing-group="gpt-image"] [data-model-name]'
+      ),
+    ]
+    assert.deepEqual(
+      rows.map((row) => row.getAttribute('data-model-name')),
+      names
+    )
+    assert.deepEqual(
+      rows.map(
+        (row) => row.querySelector('[data-site-price-value]')?.textContent
+      ),
+      ['¥0.03', '¥0.04', '¥0.05', '¥0.06', '¥0.07']
+    )
+  })
+
   test('opens image model details with pointer and keyboard activation', async () => {
     const selected: string[] = []
     await renderLayout({

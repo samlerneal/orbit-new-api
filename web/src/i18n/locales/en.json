@@ -63,6 +63,8 @@
     "{{method}} {{route}}": "{{method}} {{route}}",
     "{{modality}} not supported": "{{modality}} not supported",
     "{{modality}} supported": "{{modality}} supported",
+    "{{model}} (Fast)": "{{model}} (Fast)",
+    "{{model}} (Precision)": "{{model}} (Precision)",
     "{{n}} model(s) selected": "{{n}} model(s) selected",
     "{{processed}} of {{total}} log entries processed.": "{{processed}} of {{total}} log entries processed.",
     "{{success}} succeeded, {{failed}} failed": "{{success}} succeeded, {{failed}} failed",

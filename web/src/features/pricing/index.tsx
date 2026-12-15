@@ -28,7 +28,7 @@ import { usePricingData } from './hooks/use-pricing-data'
 import {
   canShowGroupComparison,
   getPublicComparisonResults,
-  getPublicImagePrice,
+  getPublicImagePrices,
 } from './lib/public-comparison'
 import {
   PUBLIC_COMPARISON_CATALOG,
@@ -131,16 +131,15 @@ export function PricingCatalogLayout(props: PricingCatalogLayoutProps) {
     () => getCatalogProjection(props.models, props.vendors),
     [props.models, props.vendors]
   )
-  const imagePrice = getPublicImagePrice(props.models, props.usdExchangeRate)
-  const imageVendor = props.vendors.find(
-    (vendor) => vendor.id === imagePrice?.model.vendor_id
+  const imagePrices = getPublicImagePrices(props.models, props.usdExchangeRate)
+  const imageVendors = props.vendors.filter((vendor) =>
+    imagePrices.some((price) => vendor.id === price.model.vendor_id)
   )
   const suppliers = [
     ...new Map(
-      [
-        ...projection.map((item) => item.vendor),
-        ...(imageVendor ? [imageVendor] : []),
-      ].map((vendor) => [vendor.id, vendor])
+      [...projection.map((item) => item.vendor), ...imageVendors].map(
+        (vendor) => [vendor.id, vendor]
+      )
     ).values(),
   ]
   const groups = projection.map((item) => item.group)
@@ -177,7 +176,7 @@ export function PricingCatalogLayout(props: PricingCatalogLayoutProps) {
         data-pricing-block='catalog-table'
         data-public-comparison={groups.length > 0 ? 'ready' : 'hidden'}
       >
-        {catalogModels.length === 0 && !imagePrice ? (
+        {catalogModels.length === 0 && !imagePrices.length ? (
           <div className='rounded-xl border border-dashed px-6 py-16 text-center'>
             <p className='text-muted-foreground'>{t('No models found')}</p>
           </div>
@@ -185,7 +184,7 @@ export function PricingCatalogLayout(props: PricingCatalogLayoutProps) {
           <PricingTable
             models={catalogModels}
             groups={groups}
-            imagePrice={imagePrice}
+            imagePrices={imagePrices}
             usdExchangeRate={props.usdExchangeRate}
             onModelClick={props.onModelClick}
           />

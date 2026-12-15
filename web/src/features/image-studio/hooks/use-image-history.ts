@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { LEGACY_IMAGE_MODEL } from '@/lib/image-studio-models'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -10,8 +11,6 @@ import {
   type ImageHistoryItem,
 } from '../lib/image-history'
 import type { GeneratedImage } from '../types'
-
-const FIXED_MODEL = 'gpt-image-2'
 
 function createHistoryId(generationId: string): string {
   return `image-${generationId}`
@@ -75,7 +74,7 @@ export function useImageHistory() {
         generationId: generatedImage.generationId,
         height: generatedImage.height,
         id: createHistoryId(generatedImage.generationId),
-        model: FIXED_MODEL,
+        model: generatedImage.model ?? LEGACY_IMAGE_MODEL,
         ownerId: currentOwnerId,
         prompt,
         size: generatedImage.size,

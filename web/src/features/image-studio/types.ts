@@ -1,3 +1,5 @@
+import type { StudioImageModel } from '@/lib/image-studio-models'
+
 import type {
   ImageDiagnostic,
   ImageDiagnosticContext,
@@ -91,6 +93,7 @@ export type ImageGenerationResponse = {
 }
 
 export type GeneratedImage = {
+  model?: string
   lineage?: ImageLineage
   aspect: ImageAspect
   blob: Blob
@@ -104,7 +107,7 @@ export type GeneratedImage = {
 export const MAX_IMAGE_BATCH_COUNT = 10
 
 export type ImageBatchDraft = {
-  model: 'gpt-image-2'
+  model: StudioImageModel
   prompt: string
   aspect: ImageAspect
   total: number

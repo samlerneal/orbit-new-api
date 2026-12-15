@@ -63,6 +63,8 @@
     "{{method}} {{route}}": "{{method}} {{route}}",
     "{{modality}} not supported": "{{modality}} не поддерживается",
     "{{modality}} supported": "{{modality}} поддерживается",
+    "{{model}} (Fast)": "{{model}} (быстрый)",
+    "{{model}} (Precision)": "{{model}} (точный)",
     "{{n}} model(s) selected": "Выбрано моделей: {{n}}",
     "{{processed}} of {{total}} log entries processed.": "Обработано {{processed}} из {{total}} записей журнала.",
     "{{success}} succeeded, {{failed}} failed": "{{success}} успешно, {{failed}} с ошибкой",

@@ -63,6 +63,8 @@
     "{{method}} {{route}}": "{{method}} {{route}}",
     "{{modality}} not supported": "Không hỗ trợ {{modality}}",
     "{{modality}} supported": "Hỗ trợ {{modality}}",
+    "{{model}} (Fast)": "{{model}} (Nhanh)",
+    "{{model}} (Precision)": "{{model}} (Chi tiết)",
     "{{n}} model(s) selected": "Đã chọn {{n}} model",
     "{{processed}} of {{total}} log entries processed.": "Đã xử lý {{processed}}/{{total}} mục nhật ký.",
     "{{success}} succeeded, {{failed}} failed": "{{success}} thành công, {{failed}} thất bại",

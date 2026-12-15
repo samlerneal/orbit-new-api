@@ -68,6 +68,7 @@ let ImageStudioWorkbench: typeof import('../image-studio-workbench').ImageStudio
 let container: HTMLDivElement
 let root: Root
 let requests: Array<{
+  model?: string
   aspect: string
   prompt: string
   signal: AbortSignal
@@ -81,9 +82,11 @@ const pendingRequest: ImageGenerationRequest = (
   prompt,
   aspect,
   signal,
-  reference
+  reference,
+  _context,
+  model
 ) => {
-  requests.push({ prompt, aspect, signal, reference })
+  requests.push({ prompt, aspect, signal, reference, model })
   return new Promise(() => undefined)
 }
 
@@ -1132,13 +1135,35 @@ describe('image studio workbench', () => {
     }
   })
 
+  test('submits the chosen variant and locks the selection while generating', async () => {
+    renderWorkbench()
+    const select = action('Model') as HTMLSelectElement
+    await act(async () => {
+      select.value = 'gpt-image-2.5-flare'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => setTextareaValue('sunset'))
+    await act(async () => generateButton().click())
+    assert.equal(requests[0]?.model, 'gpt-image-2.5-flare')
+    assert.equal(select.disabled, true)
+  })
+
   test('keeps one model dropdown and disables key settings when not connected', () => {
     renderWorkbench()
     const select = container.querySelector(
       'select[aria-label="Model"]'
     ) as HTMLSelectElement
-    assert.equal(select.options.length, 1)
-    assert.equal(select.value, 'gpt-image-2')
+    assert.deepEqual(
+      Array.from(select.options, (option) => option.value),
+      [
+        'gpt-image-2.6-sunburst',
+        'gpt-image-2.6-flare',
+        'gpt-image-2.5-sunburst',
+        'gpt-image-2.5-flare',
+        'gpt-image-2',
+      ]
+    )
+    assert.equal(select.value, 'gpt-image-2.6-sunburst')
     for (const label of ['API Key settings']) {
       assert.equal(action(label).getAttribute('aria-disabled'), 'true')
       action(label).click()

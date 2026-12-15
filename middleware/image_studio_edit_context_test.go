@@ -6,9 +6,16 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func imageStudioEditPrompt(prompt, aspect, rawContext string) (string, error) {
+	spec := dto.ImageRequest{Model: "gpt-image-2"}
+	err := configureImageStudioEdit(&spec, prompt, aspect, rawContext)
+	return spec.Prompt, err
+}
 
 func TestImageStudioEditContextKeepsAllFourAspectsAndCurrentSize(t *testing.T) {
 	history := `[{"prompt":"first","aspect":"landscape_4_3"},{"prompt":"second","aspect":"portrait_3_4"},{"prompt":"third","aspect":"landscape_16_9"},{"prompt":"fourth","aspect":"portrait_9_16"},{"prompt":"legacy","aspect":"xiaohongshu"}]`

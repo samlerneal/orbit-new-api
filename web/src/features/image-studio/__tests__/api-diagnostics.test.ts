@@ -178,7 +178,15 @@ test('image edit clients send ancestry only with an explicit reference, never as
     }
   }
   const signal = new AbortController().signal
-  await generateImage('blue sky', 'portrait', signal, '0', references, context)
+  await generateImage(
+    'blue sky',
+    'portrait',
+    signal,
+    '0',
+    references,
+    context,
+    'gpt-image-2.5-flare'
+  )
   await submitImageTask(
     'fixture-task',
     'fixture-browser',
@@ -187,7 +195,8 @@ test('image edit clients send ancestry only with an explicit reference, never as
     '0',
     signal,
     references,
-    context
+    context,
+    'gpt-image-2.5-flare'
   )
   await submitImageTask(
     'upload-task',
@@ -204,6 +213,7 @@ test('image edit clients send ancestry only with an explicit reference, never as
   for (const call of calls.slice(0, 2)) {
     assert.ok(call.data instanceof FormData)
     assert.equal(call.data.get('context'), JSON.stringify(context))
+    assert.equal(call.data.get('model'), 'gpt-image-2.5-flare')
     assert.equal(call.data.get('prompt'), 'blue sky')
     assert.equal(call.data.get('aspect'), 'portrait')
     assert.deepEqual(
@@ -220,6 +230,7 @@ test('image edit clients send ancestry only with an explicit reference, never as
       'context',
       'image',
       'image',
+      'model',
       'prompt',
     ])
   }

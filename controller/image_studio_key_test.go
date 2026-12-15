@@ -188,15 +188,27 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 		width, height int
 		failure       string
 		edit          bool
+		variant       string
 	}{
-		{"square", 1024, 1024, "", false}, {"landscape", 1536, 1024, "", false}, {"portrait", 1024, 1536, "", false},
-		{"square", 1024, 1024, "upstream", false}, {"square", 1024, 1024, "payer balance", false}, {"square", 1024, 1024, "token quota", false},
-		{"square", 1024, 1024, "", true}, {"landscape", 1536, 1024, "", true}, {"portrait", 1024, 1536, "", true},
-		{"square", 1024, 1024, "upstream", true}, {"square", 1024, 1024, "payer balance", true}, {"square", 1024, 1024, "token quota", true},
-		{"square", 1024, 1024, "invalid reference", true},
+		{"square", 1024, 1024, "", false, ""}, {"landscape", 1536, 1024, "", false, ""}, {"portrait", 1024, 1536, "", false, ""},
+		{"square", 1024, 1024, "upstream", false, ""}, {"square", 1024, 1024, "payer balance", false, ""}, {"square", 1024, 1024, "token quota", false, ""},
+		{"square", 1024, 1024, "", true, ""}, {"landscape", 1536, 1024, "", true, ""}, {"portrait", 1024, 1536, "", true, ""},
+		{"square", 1024, 1024, "upstream", true, ""}, {"square", 1024, 1024, "payer balance", true, ""}, {"square", 1024, 1024, "token quota", true, ""},
+		{"square", 1024, 1024, "invalid reference", true, ""},
+		{"portrait_9_16", 720, 1280, "", true, "gpt-image-2.6-sunburst"},
+		{"square", 1024, 1024, "", false, "gpt-image-2.5-flare"},
+		{"square", 1024, 1024, "denied", true, "gpt-image-2.5-sunburst"},
+		{"square", 1024, 1024, "denied", false, "gpt-image-2.6-flare"},
 	} {
-		t.Run(fmt.Sprintf("%s-%s-edit=%t", tc.aspect, tc.failure, tc.edit), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s-%s-%s-edit=%t", tc.variant, tc.aspect, tc.failure, tc.edit), func(t *testing.T) {
 			db, token, binding := setupStudioKey(t)
+			selected := service.ImageStudioModel
+			if tc.variant != "" {
+				selected = tc.variant
+				if tc.failure != "denied" {
+					require.NoError(t, db.Model(token).Update("model_limits", selected).Error)
+				}
+			}
 			initialPayer, initialToken := 20000, 15000
 			if tc.failure == "payer balance" {
 				initialPayer = 1
@@ -221,7 +233,7 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 			t.Cleanup(func() {
 				require.Eventually(t, func() bool { return gopool.WorkerCount() == 0 }, 3*time.Second, time.Millisecond)
 			})
-			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-image-2":0.01}`))
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(fmt.Sprintf(`{"%s":0.01}`, selected)))
 			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
 			var encoded bytes.Buffer
 			require.NoError(t, png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, tc.width, tc.height))))
@@ -232,14 +244,18 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 					assert.Equal(t, "/v1/images/edits", r.URL.Path)
 					if assert.NoError(t, r.ParseMultipartForm(1024*1024)) {
 						defer r.MultipartForm.RemoveAll()
-						assert.Equal(t, "orbit-image-pro/gpt-image-2", r.PostForm.Get("model"))
-						assert.Equal(t, fmt.Sprintf("%dx%d", tc.width, tc.height), r.PostForm.Get("size"))
+						assert.Equal(t, "orbit-image-pro/"+selected, r.PostForm.Get("model"))
+						if tc.aspect == "portrait_9_16" {
+							assert.Equal(t, "864x1536", r.PostForm.Get("size"))
+						} else {
+							assert.Equal(t, fmt.Sprintf("%dx%d", tc.width, tc.height), r.PostForm.Get("size"))
+						}
 						assert.Len(t, r.MultipartForm.File["image"], 1)
 					}
 				} else {
 					var request dto.ImageRequest
 					if assert.NoError(t, common.DecodeJson(r.Body, &request)) {
-						assert.Equal(t, "orbit-image-pro/gpt-image-2", request.Model)
+						assert.Equal(t, "orbit-image-pro/"+selected, request.Model)
 						assert.Equal(t, fmt.Sprintf("%dx%d", tc.width, tc.height), request.Size)
 					}
 				}
@@ -253,9 +269,9 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 			}))
 			defer server.Close()
 			baseURL, autoBan := server.URL, 0
-			channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: "local-only", Key: "fake-upstream-key", BaseURL: &baseURL, Models: service.ImageStudioModel, Group: "default", Status: common.ChannelStatusEnabled, AutoBan: &autoBan, ModelMapping: common.GetPointer(`{"gpt-image-2":"orbit-image-pro/gpt-image-2"}`)}
+			channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: "local-only", Key: "fake-upstream-key", BaseURL: &baseURL, Models: selected, Group: "default", Status: common.ChannelStatusEnabled, AutoBan: &autoBan, ModelMapping: common.GetPointer(fmt.Sprintf(`{"%s":"orbit-image-pro/%s"}`, selected, selected))}
 			require.NoError(t, db.Create(channel).Error)
-			require.NoError(t, db.Create(&model.Ability{Group: "default", Model: service.ImageStudioModel, ChannelId: channel.Id, Enabled: true}).Error)
+			require.NoError(t, db.Create(&model.Ability{Group: "default", Model: selected, ChannelId: channel.Id, Enabled: true}).Error)
 			engine := gin.New()
 			path := "/pg/images/generations"
 			if tc.edit {
@@ -269,7 +285,10 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 				if tc.failure == "invalid reference" {
 					reference = []byte("invalid-image")
 				}
-				request = studioEditTestRequest(t, tc.aspect, reference)
+				request = studioEditWithModel(t, tc.aspect, tc.variant, reference)
+			} else if tc.variant != "" {
+				request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(fmt.Sprintf(`{"prompt":"test scene","aspect":"%s","model":"%s"}`, tc.aspect, tc.variant)))
+				request.Header.Set("Content-Type", gin.MIMEJSON)
 			}
 			request.Header.Set("X-Image-Studio-Funding-Revision", binding.Revision)
 			recorder := httptest.NewRecorder()
@@ -287,6 +306,9 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 				}
 			}
 			require.Equal(t, wantStatus, recorder.Code, recorder.Body.String())
+			if tc.failure == "denied" {
+				assert.Equal(t, service.StudioKeyAccess, gjson.GetBytes(recorder.Body.Bytes(), "error.code").String())
+			}
 			assert.Equal(t, wantCalls, sends.Load())
 			// Failed upstream requests refund both payer and token through the
 			// existing asynchronous refund worker; never touch the logged-in user.
@@ -308,6 +330,7 @@ func TestImageStudioKeyRelayChargesPayerAndRealTokenForAllPresets(t *testing.T) 
 			require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
 			require.Len(t, logs, wantLogs)
 			if wantLogs > 0 {
+				assert.Equal(t, selected, logs[0].ModelName)
 				assert.Equal(t, 101, logs[0].UserId)
 				assert.Equal(t, token.Id, logs[0].TokenId)
 				assert.Equal(t, int64(102), gjson.Get(logs[0].Other, "admin_info.image_studio_actor_id").Int())

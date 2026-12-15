@@ -110,6 +110,32 @@ func TestNormalizeImageStudioPortraitPolicy(t *testing.T) {
 	assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization))
 }
 
+func TestStudioSelectedModelRouting(t *testing.T) {
+	for _, model := range []string{"gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"} {
+		t.Run(model, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/pg/images/generations", strings.NewReader(fmt.Sprintf(`{"prompt":"sunset","aspect":"portrait_9_16","model":"%s"}`, model)))
+			c.Request.Header.Set("Content-Type", gin.MIMEJSON)
+			defer common.CleanupBodyStorage(c)
+			require.NoError(t, normalizeImageStudioRequest(c))
+			routed, _, err := getModelRequest(c)
+			require.NoError(t, err)
+			assert.Equal(t, model, routed.Model)
+			var spec dto.ImageRequest
+			require.NoError(t, common.UnmarshalBodyReusable(c, &spec))
+			assert.Equal(t, model, spec.Model)
+			assert.Equal(t, "720x1280", spec.Size)
+		})
+	}
+	for _, raw := range []string{`"orbit-image-pro/gpt-image-2"`, `"gpt-image-2.6"`, `""`, `null`, `false`, `"GPT-IMAGE-2"`} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", "/pg/images/generations", strings.NewReader(fmt.Sprintf(`{"prompt":"sunset","aspect":"portrait","model":%s}`, raw)))
+		c.Request.Header.Set("Content-Type", gin.MIMEJSON)
+		require.Error(t, normalizeImageStudioRequest(c))
+		common.CleanupBodyStorage(c)
+	}
+}
+
 func TestNormalizeImageStudioRequestRejectsUnknownFields(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/pg/images/generations", strings.NewReader(`{"prompt":"safe","model":"other"}`))

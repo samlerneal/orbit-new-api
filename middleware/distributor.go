@@ -33,9 +33,7 @@ type ModelRequest struct {
 
 const imageStudioPromptLimit = 4000
 
-type imageStudioRequest struct {
-	Prompt string `json:"prompt"`
-}
+const studioModelContextKey = "image_studio_selected_model"
 
 type imageStudioAspectPolicy struct {
 	promptPrefix string
@@ -69,14 +67,14 @@ func normalizeImageStudioRequest(c *gin.Context) error {
 		return errors.New("invalid image studio request")
 	}
 	var raw map[string]any
-	if err := common.Unmarshal(body, &raw); err != nil || len(raw) < 1 || len(raw) > 2 {
+	if err := common.Unmarshal(body, &raw); err != nil || len(raw) < 2 || len(raw) > 3 {
 		return errors.New("invalid image studio request")
 	}
 	if _, ok := raw["prompt"]; !ok {
 		return errors.New("invalid image studio request")
 	}
 	for field := range raw {
-		if field != "prompt" && field != "aspect" {
+		if field != "prompt" && field != "aspect" && field != "model" {
 			return errors.New("invalid image studio request")
 		}
 	}
@@ -88,11 +86,15 @@ func normalizeImageStudioRequest(c *gin.Context) error {
 	if !isString {
 		return errors.New("invalid image studio request")
 	}
-	var request imageStudioRequest
-	if err := common.UnmarshalBodyReusable(c, &request); err != nil {
-		return errors.New("invalid image studio request")
+	prompt, ok := raw["prompt"].(string)
+	if !ok {
+		return errors.New("invalid image studio prompt")
 	}
-	specification, err := imageStudioSpecification(c, request.Prompt, aspect)
+	selected := service.ImageStudioModel
+	if input, exists := raw["model"]; exists {
+		selected, _ = input.(string)
+	}
+	specification, err := imageStudioSpecification(c, prompt, aspect, selected)
 	if err != nil {
 		return err
 	}
@@ -108,7 +110,10 @@ func normalizeImageStudioRequest(c *gin.Context) error {
 }
 
 // Both studio endpoints own the model, price-affecting fields and aspect policy.
-func imageStudioSpecification(c *gin.Context, prompt, aspect string) (dto.ImageRequest, error) {
+func imageStudioSpecification(c *gin.Context, prompt, aspect, selected string) (dto.ImageRequest, error) {
+	if !service.IsImageStudioModel(selected) {
+		return dto.ImageRequest{}, errors.New("invalid image studio model")
+	}
 	definition, known := constant.ImageStudioAspectByName(aspect)
 	if !known {
 		return dto.ImageRequest{}, errors.New("invalid image studio request")
@@ -123,11 +128,12 @@ func imageStudioSpecification(c *gin.Context, prompt, aspect string) (dto.ImageR
 	} else {
 		prompt = fmt.Sprintf("输出画布要求：仅生成一张%s图片，整体画布宽高比严格为%s，目标尺寸宽%d像素、高%d像素。将完整场景构图到此画布中，不加边框或留白补边。\n场景内容：%s\n最终输出必须是%s画布，宽高比%s，保留主要主体的完整性。", definition.Orientation, definition.Ratio, definition.Width, definition.Height, prompt, definition.Orientation, definition.Ratio)
 	}
+	c.Set(studioModelContextKey, selected)
 	c.Set(imageStudioExpectedSizeContextKey, definition.Size())
 	common.SetContextKey(c, constant.ContextKeyImageStudioSquareNormalization, aspect == "square")
 	common.SetContextKey(c, constant.ContextKeyImageStudioCanvasNormalization, definition.NormalizeCanvas)
 	return dto.ImageRequest{
-		Model:          service.ImageStudioModel,
+		Model:          selected,
 		Prompt:         prompt,
 		N:              common.GetPointer(uint(1)),
 		Size:           definition.Size(),
@@ -199,6 +205,10 @@ func Distribute() func(c *gin.Context) {
 				}
 				matchName := ratio_setting.FormatMatchingModelName(modelRequest.Model) // match gpts & thinking-*
 				if _, ok := tokenModelLimit[matchName]; !ok {
+					if common.GetContextKeyBool(c, constant.ContextKeyImageStudioUsesKey) {
+						AbortImageStudioFunding(c, service.StudioKeyAccess, http.StatusForbidden)
+						return
+					}
 					abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorTokenModelForbidden, map[string]any{"Model": modelRequest.Model}))
 					return
 				}
@@ -495,7 +505,10 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	if strings.HasPrefix(c.Request.URL.Path, "/pg/images/generations") || c.Request.URL.Path == "/pg/images/edits" {
 		// This endpoint owns its fixed request contract. Never infer the model
 		// from untrusted client input before the controller has normalized it.
-		modelRequest.Model = "gpt-image-2"
+		modelRequest.Model = c.GetString(studioModelContextKey)
+		if !service.IsImageStudioModel(modelRequest.Model) {
+			return nil, false, errors.New("invalid image studio model")
+		}
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/images/generations") {
 		modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "dall-e")
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/images/edits") {

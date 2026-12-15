@@ -46,7 +46,7 @@ export function ImageStudio(props: ImageStudioProps) {
       key={owner ?? 'anonymous'}
       embedded={props.embedded}
       recoverable
-      requestImage={(prompt, aspect, signal, reference, context) => {
+      requestImage={(prompt, aspect, signal, reference, context, model) => {
         if (
           !usable ||
           !funding ||
@@ -63,7 +63,8 @@ export function ImageStudio(props: ImageStudioProps) {
           signal,
           funding.revision,
           reference,
-          context
+          context,
+          model
         )
       }}
       funding={{

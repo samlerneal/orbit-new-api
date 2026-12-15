@@ -426,10 +426,18 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 
 func studioEditTestRequest(t *testing.T, aspect string, references ...[]byte) *http.Request {
 	t.Helper()
+	return studioEditWithModel(t, aspect, "", references...)
+}
+
+func studioEditWithModel(t *testing.T, aspect, selected string, references ...[]byte) *http.Request {
+	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	require.NoError(t, writer.WriteField("prompt", "safe scene"))
 	require.NoError(t, writer.WriteField("aspect", aspect))
+	if selected != "" {
+		require.NoError(t, writer.WriteField("model", selected))
+	}
 	for _, reference := range references {
 		part, err := writer.CreateFormFile("image", "reference.png")
 		require.NoError(t, err)

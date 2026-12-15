@@ -11,7 +11,34 @@ import (
 	"gorm.io/gorm"
 )
 
+// ImageStudioModel remains the fallback for clients and saved jobs predating model selection.
 const ImageStudioModel = "gpt-image-2"
+
+var studioModels = map[string]struct{}{
+	ImageStudioModel:         {},
+	"gpt-image-2.5-sunburst": {}, "gpt-image-2.5-flare": {},
+	"gpt-image-2.6-sunburst": {}, "gpt-image-2.6-flare": {},
+}
+
+func IsImageStudioModel(name string) bool {
+	_, supported := studioModels[name]
+	return supported
+}
+
+// Binding is model-independent. The distributor enforces the specific model
+// against the token again after normalizing each submitted request.
+func allowsStudioModel(token *model.Token) bool {
+	if !token.ModelLimitsEnabled {
+		return true
+	}
+	limits := token.GetModelLimitsMap()
+	for name := range studioModels {
+		if limits[ratio_setting.FormatMatchingModelName(name)] {
+			return true
+		}
+	}
+	return false
+}
 
 // These closed enums are safe to return; never expose upstream/DB error text.
 const (
@@ -73,7 +100,7 @@ func ValidateImageStudioKey(token *model.Token, clientIP string) (*model.UserBas
 			return nil, "", StudioKeyAccess
 		}
 	}
-	if token.ModelLimitsEnabled && !token.GetModelLimitsMap()[ratio_setting.FormatMatchingModelName(ImageStudioModel)] {
+	if !allowsStudioModel(token) {
 		return nil, "", StudioKeyAccess
 	}
 	// Fresh identity/policy read: a deleted or disabled owner must not be revived

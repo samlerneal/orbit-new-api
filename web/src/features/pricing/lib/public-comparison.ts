@@ -6,6 +6,8 @@ it under the terms of the GNU Affero General Public License as
 published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version.
 */
+import { studioImageModels } from '@/lib/image-studio-models'
+
 import type {
   OfficialPriceDimension,
   PublicComparisonGroup,
@@ -18,11 +20,23 @@ const RATIO_TOLERANCE = 0.000001
 
 export type PublicImagePrice = { model: PricingModel; unitPriceInUsd: number }
 
-export function getPublicImagePrice(
+export function getPublicImagePrices(
   models: PricingModel[],
   usdExchangeRate: number
+): PublicImagePrice[] {
+  return studioImageModels.flatMap(({ id }) => {
+    const price = publicImagePrice(
+      models.find((item) => item.model_name === id),
+      usdExchangeRate
+    )
+    return price ? [price] : []
+  })
+}
+
+function publicImagePrice(
+  model: PricingModel | undefined,
+  usdExchangeRate: number
 ): PublicImagePrice | null {
-  const model = models.find((item) => item.model_name === 'gpt-image-2')
   const price = model?.model_price
   const ratio = model?.group_ratio?.default
   if (

@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	_ "golang.org/x/image/webp"
 )
@@ -29,7 +30,7 @@ func normalizeImageStudioEdit(c *gin.Context) error {
 	if err != nil {
 		return errors.New("invalid image form")
 	}
-	fields := make(map[string]string, 2)
+	fields := make(map[string]string, 4)
 	var references [][]byte
 	var formats []string
 	totalBytes := 0
@@ -38,7 +39,7 @@ func normalizeImageStudioEdit(c *gin.Context) error {
 		if err == io.EOF {
 			break
 		}
-		if err != nil || count >= constant.ImageStudioMaxReferences+3 {
+		if err != nil || count >= constant.ImageStudioMaxReferences+4 {
 			return errors.New("invalid image form")
 		}
 		name := part.FormName()
@@ -48,7 +49,7 @@ func normalizeImageStudioEdit(c *gin.Context) error {
 				return errors.New("invalid reference image count")
 			}
 			limit = imageStudioReferenceMaxBytes
-		} else if (name != "prompt" && name != "aspect" && name != "context") || part.FileName() != "" {
+		} else if (name != "prompt" && name != "aspect" && name != "context" && name != "model") || part.FileName() != "" {
 			return errors.New("unsupported image field")
 		} else if _, exists := fields[name]; exists {
 			return errors.New("duplicate image field")
@@ -86,12 +87,15 @@ func normalizeImageStudioEdit(c *gin.Context) error {
 	if len(references) == 0 {
 		return errors.New("reference image required")
 	}
-	spec, err := imageStudioSpecification(c, fields["prompt"], fields["aspect"])
+	selected, supplied := fields["model"]
+	if !supplied {
+		selected = service.ImageStudioModel
+	}
+	spec, err := imageStudioSpecification(c, fields["prompt"], fields["aspect"], selected)
 	if err != nil {
 		return err
 	}
-	spec.Prompt, err = imageStudioEditPrompt(fields["prompt"], fields["aspect"], fields["context"])
-	if err != nil {
+	if err := configureImageStudioEdit(&spec, fields["prompt"], fields["aspect"], fields["context"]); err != nil {
 		return err
 	}
 	if len(references) > 1 {

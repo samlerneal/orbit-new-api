@@ -41,7 +41,7 @@ export interface PricingTableProps {
   groups?: PublicComparisonGroup[]
   usdExchangeRate: number
   onModelClick?: (modelName: string) => void
-  imagePrice?: PublicImagePrice | null
+  imagePrices?: PublicImagePrice[]
 }
 
 export function PublicComparisonModelCell({ model }: { model: PricingModel }) {
@@ -305,7 +305,7 @@ export function PricingTable({
   groups = PUBLIC_COMPARISON_CATALOG,
   usdExchangeRate,
   onModelClick,
-  imagePrice,
+  imagePrices = [],
 }: PricingTableProps) {
   const { t } = useTranslation()
   const comparisonResults = getPublicComparisonResults(models, groups)
@@ -339,9 +339,9 @@ export function PricingTable({
           />
         )
       })}
-      {imagePrice && (
+      {imagePrices.length > 0 && (
         <ImagePricingTable
-          imagePrice={imagePrice}
+          imagePrices={imagePrices}
           usdExchangeRate={usdExchangeRate}
           onModelClick={onModelClick}
         />
@@ -366,17 +366,11 @@ export function PricingTable({
 }
 
 function ImagePricingTable(props: {
-  imagePrice: PublicImagePrice
+  imagePrices: PublicImagePrice[]
   usdExchangeRate: number
   onModelClick?: (modelName: string) => void
 }) {
   const { t } = useTranslation()
-  const model = props.imagePrice.model
-  const price = formatCnyPrice(
-    props.imagePrice.unitPriceInUsd,
-    props.usdExchangeRate
-  )
-  const openDetails = () => props.onModelClick?.(model.model_name)
   return (
     <section className='flex flex-col gap-3' data-pricing-group='gpt-image'>
       <h2 className='text-lg font-semibold'>{t('Image generation')}</h2>
@@ -399,40 +393,50 @@ function ImagePricingTable(props: {
             </tr>
           </thead>
           <tbody>
-            <tr
-              tabIndex={0}
-              aria-label={`${model.model_name} ${t('Details')}`}
-              data-model-name={model.model_name}
-              className='hover:bg-muted/30 cursor-pointer'
-              onClick={openDetails}
-              onKeyDown={(event) => {
-                if (
-                  event.target !== event.currentTarget ||
-                  !['Enter', ' '].includes(event.key)
-                ) {
-                  return
-                }
-                event.preventDefault()
-                openDetails()
-              }}
-            >
-              <td className='p-3'>
-                <PublicComparisonModelCell model={model} />
-              </td>
-              <td className='p-3 font-mono whitespace-nowrap'>
-                <div data-site-price>
-                  <span
-                    className='text-base font-bold text-amber-600 dark:text-amber-400'
-                    data-site-price-value
-                  >
-                    {price}
-                  </span>
-                  <span className='text-muted-foreground ml-1 font-sans text-xs'>
-                    {t('per image')}
-                  </span>
-                </div>
-              </td>
-            </tr>
+            {props.imagePrices.map(({ model, unitPriceInUsd }) => {
+              const price = formatCnyPrice(
+                unitPriceInUsd,
+                props.usdExchangeRate
+              )
+              const openDetails = () => props.onModelClick?.(model.model_name)
+              return (
+                <tr
+                  key={model.model_name}
+                  tabIndex={0}
+                  aria-label={`${model.model_name} ${t('Details')}`}
+                  data-model-name={model.model_name}
+                  className='hover:bg-muted/30 cursor-pointer'
+                  onClick={openDetails}
+                  onKeyDown={(event) => {
+                    if (
+                      event.target !== event.currentTarget ||
+                      !['Enter', ' '].includes(event.key)
+                    ) {
+                      return
+                    }
+                    event.preventDefault()
+                    openDetails()
+                  }}
+                >
+                  <td className='p-3'>
+                    <PublicComparisonModelCell model={model} />
+                  </td>
+                  <td className='p-3 font-mono whitespace-nowrap'>
+                    <div data-site-price>
+                      <span
+                        className='text-base font-bold text-amber-600 dark:text-amber-400'
+                        data-site-price-value
+                      >
+                        {price}
+                      </span>
+                      <span className='text-muted-foreground ml-1 font-sans text-xs'>
+                        {t('per image')}
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>

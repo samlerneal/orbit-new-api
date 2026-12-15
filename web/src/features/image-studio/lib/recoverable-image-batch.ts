@@ -1,3 +1,9 @@
+import {
+  LEGACY_IMAGE_MODEL,
+  isStudioImageModel,
+  type StudioImageModel,
+} from '@/lib/image-studio-models'
+
 import type { ImageGenerationSuccessHandler } from '../hooks/use-image-generation'
 import {
   acknowledgeImageTask,
@@ -120,7 +126,7 @@ export const imageBatchDependencies = {
 function batchDraft(record: ImageBatchCheckpoint): ImageBatchDraft {
   return (
     record.draft ?? {
-      model: record.model ?? 'gpt-image-2',
+      model: record.model ?? LEGACY_IMAGE_MODEL,
       prompt: record.prompt,
       aspect: record.aspect,
       total: record.total,
@@ -268,7 +274,7 @@ export function createRecoverableImageBatch(
               id: `image-${id}`,
               ownerId: record.ownerId,
               prompt: record.prompt,
-              model: 'gpt-image-2',
+              model: record.model ?? LEGACY_IMAGE_MODEL,
               size: expected.size,
               createdAt: Date.now(),
             })
@@ -370,7 +376,7 @@ export function createRecoverableImageBatch(
         id: `image-${id}`,
         ownerId: record.ownerId,
         prompt: record.prompt,
-        model: 'gpt-image-2',
+        model: record.model ?? LEGACY_IMAGE_MODEL,
         size: expected.size,
         createdAt: Date.now(),
         deliveryPending: true,
@@ -453,7 +459,8 @@ export function createRecoverableImageBatch(
         record.reference,
         record.lineage?.parentId
           ? record.lineage.context.slice(0, -1)
-          : undefined
+          : undefined,
+        record.model ?? LEGACY_IMAGE_MODEL
       )
       if (!active(run, owner)) return false
       await collect(checkpoint, run)
@@ -561,7 +568,8 @@ export function createRecoverableImageBatch(
     aspect: ImageAspect,
     reference?: ImageReferences,
     total = 1,
-    source?: ImageEditSource
+    source?: ImageEditSource,
+    model: StudioImageModel = LEGACY_IMAGE_MODEL
   ) =>
     perform(async (run, owner) => {
       if (
@@ -591,7 +599,7 @@ export function createRecoverableImageBatch(
         lineage,
         version: 1,
         protocol: 2,
-        model: 'gpt-image-2',
+        model,
         ownerId: owner,
         device: dependencies.device(),
         prompt,
@@ -633,7 +641,7 @@ export function createRecoverableImageBatch(
             !Number.isInteger(draft.total) ||
             draft.total < 1 ||
             draft.total > MAX_IMAGE_BATCH_COUNT ||
-            draft.model !== 'gpt-image-2'
+            !isStudioImageModel(draft.model)
           ) {
             paused()
             return false
@@ -646,6 +654,7 @@ export function createRecoverableImageBatch(
           )
           checkpoint = {
             ...checkpoint,
+            model: draft.model,
             prompt: draft.prompt,
             aspect: draft.aspect,
             total: draft.total,

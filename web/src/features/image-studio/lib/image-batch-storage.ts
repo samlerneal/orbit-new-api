@@ -1,4 +1,9 @@
 import {
+  isStudioImageModel,
+  type StudioImageModel,
+} from '@/lib/image-studio-models'
+
+import {
   imageAspectMetadata,
   MAX_IMAGE_BATCH_COUNT,
   type ImageAspect,
@@ -15,7 +20,7 @@ import {
 export type ImageBatchCheckpoint = {
   version: 1
   protocol?: 2
-  model?: 'gpt-image-2'
+  model?: StudioImageModel
   ownerId: number
   device: string
   prompt: string
@@ -62,7 +67,7 @@ const taskPattern =
 
 function validDraft(draft: ImageBatchDraft): boolean {
   return (
-    draft.model === 'gpt-image-2' &&
+    isStudioImageModel(draft.model) &&
     typeof draft.prompt === 'string' &&
     [...draft.prompt].length <= 100_000 &&
     Object.hasOwn(imageAspectMetadata, draft.aspect) &&
@@ -134,7 +139,7 @@ export async function loadImageBatch(
           record &&
           (record.version !== 1 ||
             (record.protocol !== undefined && record.protocol !== 2) ||
-            (record.model !== undefined && record.model !== 'gpt-image-2') ||
+            (record.model !== undefined && !isStudioImageModel(record.model)) ||
             (record.pauseReason !== undefined &&
               !['paused', 'interrupted'].includes(record.pauseReason)) ||
             (record.draft !== undefined && !validDraft(record.draft)) ||
