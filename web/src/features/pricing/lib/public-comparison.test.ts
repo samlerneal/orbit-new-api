@@ -33,6 +33,7 @@ function model(
 }
 
 const validModels = [
+  model('gpt-6.3-astra', 0.24, 5, 0.05, 1.25),
   model('gpt-6.2-astra', 0.24, 5, 0.05, 1.25),
   model('gpt-6.2-sol', 0.06, 5, 0.05, 1.25),
   model('gpt-6.1-sol', 0.06, 5, 0.05, 1.25),
@@ -43,12 +44,12 @@ const validModels = [
 ]
 
 describe('public comparison', () => {
-  test('shows all seven approved models at 6% and 94% savings', () => {
+  test('shows all eight approved models at 6% and 94% savings', () => {
     const results = getPublicComparisonResults(
       validModels,
       PUBLIC_COMPARISON_CATALOG
     )
-    assert.equal(results.length, 7)
+    assert.equal(results.length, 8)
     assert.equal(
       canShowGroupComparison(results, PUBLIC_COMPARISON_CATALOG[0]),
       true
@@ -64,6 +65,7 @@ describe('public comparison', () => {
     assert.deepEqual(
       results.map((result) => result.model.model_name),
       [
+        'gpt-6.3-astra',
         'gpt-6.2-astra',
         'gpt-6.2-sol',
         'gpt-6.1-sol',
@@ -83,6 +85,7 @@ describe('public comparison', () => {
         )
       ),
       [
+        { input: 0.48, output: 2.4, cacheCreate: 0.6, cacheRead: 0.024 },
         { input: 0.48, output: 2.4, cacheCreate: 0.6, cacheRead: 0.024 },
         { input: 0.12, output: 0.6, cacheCreate: 0.15, cacheRead: 0.006 },
         { input: 0.12, output: 0.6, cacheCreate: 0.15, cacheRead: 0.006 },
@@ -112,7 +115,7 @@ describe('public comparison', () => {
       ],
       PUBLIC_COMPARISON_CATALOG
     )
-    assert.equal(results.length, 7)
+    assert.equal(results.length, 8)
     assert.ok(
       results.every((result) => !excluded.includes(result.model.model_name))
     )
@@ -149,6 +152,22 @@ describe('public comparison', () => {
     assert.equal(convertUsdToCny(Number.POSITIVE_INFINITY, 7.2), null)
   })
 
+  test('prices Astra 6.3 at the existing discount and production CNY rate', () => {
+    const result = getPublicComparisonResults(
+      validModels,
+      PUBLIC_COMPARISON_CATALOG
+    ).find(({ model }) => model.model_name === 'gpt-6.3-astra')
+    assert.ok(result)
+    assert.deepEqual(
+      (['input', 'output', 'cacheCreate', 'cacheRead'] as const).map(
+        (dimension) =>
+          Number(convertUsdToCny(result.salePrices[dimension], 7)?.toFixed(6))
+      ),
+      [3.36, 16.8, 4.2, 0.168]
+    )
+    assert.equal(result.savingsPercent, 94)
+  })
+
   test('fails closed when conversion overflows or underflows', () => {
     assert.equal(convertUsdToCny(Number.MAX_VALUE, 2), null)
     assert.equal(convertUsdToCny(Number.MIN_VALUE, Number.MIN_VALUE), null)
@@ -183,7 +202,7 @@ describe('public comparison', () => {
   })
 
   test('does not calculate catalog dimensions marked not_applicable', () => {
-    const guardedModel = model('gpt-6.2-astra', 0.24, 5, 0.05, null)
+    const guardedModel = model('gpt-6.3-astra', 0.24, 5, 0.05, null)
     Object.defineProperty(guardedModel, 'create_cache_ratio', {
       get: () => {
         throw new Error('not_applicable cache creation was calculated')

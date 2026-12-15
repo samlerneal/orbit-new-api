@@ -36,6 +36,7 @@ const imageModel: PricingModel = {
 function validComparisonModels(): PricingModel[] {
   const ratios = [
     [0.24, 5, 0.05, 1.25],
+    [0.24, 5, 0.05, 1.25],
     [0.06, 5, 0.05, 1.25],
     [0.06, 5, 0.05, 1.25],
     [0.03, 5, 0.05, 1.25],
@@ -96,10 +97,11 @@ function assertSixColumnTable(width: number) {
     ]
   )
   const rows = tables[0].querySelectorAll('tbody tr')
-  assert.equal(rows.length, 7)
+  assert.equal(rows.length, 8)
   assert.deepEqual(
     [...rows].map((row) => row.getAttribute('data-model-name')),
     [
+      'gpt-6.3-astra',
       'gpt-6.2-astra',
       'gpt-6.2-sol',
       'gpt-6.1-sol',
@@ -111,7 +113,7 @@ function assertSixColumnTable(width: number) {
   )
   assert.equal(
     new Set([...rows].map((row) => row.getAttribute('data-model-name'))).size,
-    7
+    8
   )
 }
 
@@ -146,7 +148,7 @@ describe('public pricing page layout', () => {
       usdExchangeRate: 7,
     })
     assert.equal(container.querySelectorAll('table').length, 2)
-    assert.equal(container.querySelectorAll('[data-model-name]').length, 8)
+    assert.equal(container.querySelectorAll('[data-model-name]').length, 9)
     const imageGroup = container.querySelector(
       '[data-pricing-group="gpt-image"]'
     )

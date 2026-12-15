@@ -61,6 +61,24 @@ export const PUBLIC_COMPARISON_CATALOG: PublicComparisonGroup[] = [
       'Self-hosted account pool for everyday Codex / API coding requests; cache writes follow the model price table.',
     models: [
       {
+        publicModelId: 'gpt-6.3-astra',
+        canonicalModelId: 'gpt-6.3-astra',
+        mappingEvidenceType: 'PRODUCTION_CHANNEL_AND_UPSTREAM_MODEL_CATALOG',
+        mappingObservedAt: '2026-12-14',
+        salesGroupId: 'default',
+        officialPriceSourceUrl: modelSourceUrl('gpt-6.3-astra'),
+        sourceObservedAt: '2026-12-14',
+        serviceTier: 'standard',
+        contextTier: 'short',
+        comparisonRatio: '0.06',
+        officialPrices: {
+          input: PRICE('8.00'),
+          output: PRICE('40.00'),
+          cacheCreate: PRICE('10.00'),
+          cacheRead: PRICE('0.40'),
+        },
+      },
+      {
         publicModelId: 'gpt-6.2-astra',
         canonicalModelId: 'gpt-6.2-astra',
         mappingEvidenceType: 'PRODUCTION_CHANNEL_AND_UPSTREAM_PROBE',
