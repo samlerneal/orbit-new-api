@@ -6,6 +6,8 @@ import type { AxiosAdapter, InternalAxiosRequestConfig } from 'axios'
 
 import type { AuthBundle } from '@/stores/auth-store'
 
+import type { ImageAspect } from '../types'
+
 let api: typeof import('@/lib/api').api
 let generateImage: typeof import('../api').generateImage
 let originalAdapter: typeof api.defaults.adapter
@@ -282,6 +284,81 @@ test('empty reference arrays submit text-to-image JSON rather than an image edit
     prompt: 'Revised text-only prompt',
     aspect: 'portrait',
   })
+})
+
+test('all seven supported aspects pass unchanged through generation and edit transports', async () => {
+  const { submitImageTask } = await import('../task-api')
+  const calls: InternalAxiosRequestConfig[] = []
+  api.defaults.adapter = async (config) => {
+    calls.push(config)
+    return {
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: { data: [] },
+    }
+  }
+  const signal = new AbortController().signal
+  const reference = new File(['fixture'], 'reference.png', {
+    type: 'image/png',
+  })
+  const aspects: ImageAspect[] = [
+    'square',
+    'landscape',
+    'portrait',
+    'landscape_4_3',
+    'portrait_3_4',
+    'landscape_16_9',
+    'portrait_9_16',
+  ]
+  for (const aspect of aspects) {
+    for (const image of [undefined, reference]) {
+      await generateImage('Canvas request', aspect, signal, 'revision', image)
+      await submitImageTask(
+        `fixture-${aspect}`,
+        'browser',
+        'Canvas request',
+        aspect,
+        'revision',
+        signal,
+        image
+      )
+      for (const config of calls.slice(-2)) {
+        assert.equal(
+          config.headers['X-Image-Studio-Funding-Revision'],
+          'revision'
+        )
+        if (image) {
+          assert.ok(config.data instanceof FormData)
+          assert.equal(config.data.get('aspect'), aspect)
+          assert.equal(config.data.getAll('image').length, 1)
+          assert.ok(config.url?.endsWith('/edits'))
+        } else {
+          assert.deepEqual(JSON.parse(config.data), {
+            prompt: 'Canvas request',
+            aspect,
+          })
+          assert.ok(config.url?.endsWith('/generations'))
+        }
+      }
+    }
+  }
+  assert.equal(calls.length, 28)
+  await assert.rejects(
+    generateImage('Retired preset', 'xiaohongshu', signal, 'revision')
+  )
+  await assert.rejects(
+    submitImageTask(
+      'retired',
+      'browser',
+      'Retired preset',
+      'xiaohongshu',
+      'revision',
+      signal
+    )
+  )
+  assert.equal(calls.length, 28)
 })
 
 test('task protocol carries delivery proof only on receipt and never renews through GET', async () => {

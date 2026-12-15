@@ -219,6 +219,65 @@ try {
       53
     )
     window.batchTest.markImageBatchPaused(53, 'paused')
+    const canvasPresets = [
+      ['square', 1024, 1024],
+      ['landscape', 1536, 1024],
+      ['portrait', 1024, 1536],
+      ['landscape_4_3', 1024, 768],
+      ['portrait_3_4', 768, 1024],
+      ['landscape_16_9', 1280, 720],
+      ['portrait_9_16', 720, 1280],
+      ['xiaohongshu', 1056, 1408],
+    ]
+    for (const [index, [aspect, width, height]] of canvasPresets.entries()) {
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const pixels = await new Promise((resolve) =>
+        canvas.toBlob(resolve, 'image/png')
+      )
+      const image = {
+        ...item(100 + index, 70, pixels),
+        aspect,
+        width,
+        height,
+        size: `${width}×${height} PNG`,
+        lineage: {
+          seriesId: 'new-canvases',
+          context: [{ prompt: 'Local history regression fixture', aspect }],
+        },
+      }
+      await history.saveImageHistoryItem(image)
+      await window.batchTest.saveImageBatch(
+        {
+          version: 1,
+          protocol: 2,
+          ownerId: 70 + index,
+          model: 'gpt-image-2',
+          device: crypto.randomUUID(),
+          prompt: image.prompt,
+          aspect,
+          total: 2,
+          completedIds: [],
+          fundingRevision: '0',
+          lineage: image.lineage,
+          draftChanged: true,
+          draft: {
+            model: 'gpt-image-2',
+            prompt: 'Restore this canvas',
+            aspect,
+            total: 1,
+            reference: new File([pixels], 'base.png', { type: 'image/png' }),
+            source: { ...image.lineage, parentId: image.id },
+          },
+        },
+        70 + index
+      )
+      window.batchTest.markImageBatchPaused(
+        70 + index,
+        index % 2 ? 'interrupted' : 'paused'
+      )
+    }
     const textOnlyBatch = {
       ...editingBatch,
       ownerId: 54,
@@ -295,6 +354,12 @@ try {
     const multiple = await window.batchTest.loadImageBatch(50)
     const otherOwner = await window.batchTest.loadImageBatch(51)
     const editedDraft = await window.batchTest.loadImageBatch(53)
+    const canvasImages = await window.historyTest.loadImageHistory(70)
+    const canvasBatches = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        window.batchTest.loadImageBatch(70 + index)
+      )
+    )
     const textOnly = await window.batchTest.loadImageBatch(54)
     const oldEmptyArray = await window.batchTest.loadImageBatch(55)
     const pendingBefore = await window.historyTest.loadImageHistory(52)
@@ -315,6 +380,18 @@ try {
         })),
       },
       pauseReason: editedDraft.pauseReason,
+      canvasImages: canvasImages.map((entry) => ({
+        aspect: entry.aspect,
+        width: entry.width,
+        height: entry.height,
+      })),
+      canvasDrafts: canvasBatches.map((entry) => ({
+        aspect: entry.aspect,
+        draft: entry.draft.aspect,
+        ancestor: entry.draft.source.context[0].aspect,
+        reference: entry.draft.reference.name,
+        pause: entry.pauseReason,
+      })),
       emptyReferences: [textOnly, oldEmptyArray].map((entry) => ({
         reference: entry.reference,
         draftReference: entry.draft.reference,
@@ -350,6 +427,30 @@ try {
   assert.equal(editingAfterReload.promoted[0].pending, undefined)
   assert.ok(editingAfterReload.promoted[0].bytes > 0)
   assert.equal(editingAfterReload.pauseReason, 'paused')
+  const expectedCanvases = [
+    { aspect: 'square', width: 1024, height: 1024 },
+    { aspect: 'landscape', width: 1536, height: 1024 },
+    { aspect: 'portrait', width: 1024, height: 1536 },
+    { aspect: 'landscape_4_3', width: 1024, height: 768 },
+    { aspect: 'portrait_3_4', width: 768, height: 1024 },
+    { aspect: 'landscape_16_9', width: 1280, height: 720 },
+    { aspect: 'portrait_9_16', width: 720, height: 1280 },
+    { aspect: 'xiaohongshu', width: 1056, height: 1408 },
+  ]
+  assert.deepEqual(
+    editingAfterReload.canvasImages,
+    expectedCanvases.toReversed()
+  )
+  assert.deepEqual(
+    editingAfterReload.canvasDrafts,
+    expectedCanvases.map(({ aspect }, index) => ({
+      aspect,
+      draft: aspect,
+      ancestor: aspect,
+      reference: 'base.png',
+      pause: index % 2 ? 'interrupted' : 'paused',
+    }))
+  )
   assert.deepEqual(editingAfterReload.emptyReferences, [
     {
       reference: undefined,

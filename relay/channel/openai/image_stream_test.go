@@ -120,11 +120,11 @@ func imageStudioBadCompressedData(t *testing.T, width, height uint32) string {
 
 func TestPNGDimensionsFromBase64HonorsExactDecodedLimitWithPadding(t *testing.T) {
 	exactLimit := imageStudioPNGWithLength(t, 1024, 1024, imageStudioMaxDecodedBytes)
-	_, err := prepareImageStudioPNG(exactLimit, imageStudioDimensions{width: 1024, height: 1024}, false)
+	_, err := prepareImageStudioPNG(exactLimit, imageStudioDimensions{width: 1024, height: 1024}, false, false)
 	require.NoError(t, err)
 
 	overLimit := imageStudioPNGWithLength(t, 1024, 1024, imageStudioMaxDecodedBytes+1)
-	_, err = prepareImageStudioPNG(overLimit, imageStudioDimensions{width: 1024, height: 1024}, false)
+	_, err = prepareImageStudioPNG(overLimit, imageStudioDimensions{width: 1024, height: 1024}, false, false)
 	require.Error(t, err)
 }
 

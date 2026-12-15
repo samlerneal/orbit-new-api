@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import type { ImageAspect } from '../../types'
 import {
   createImageLineage,
   imageEditSource,
@@ -98,6 +99,43 @@ test('context overflow is rejected before submission, never silently truncated',
     createImageLineage('字'.repeat(1000), 'square', 'unused', source)
   )
   assert.equal(source.context.length, 8)
+})
+
+test('new canvas ratios survive continuous edit ancestry without changing earlier turns', () => {
+  const aspects = [
+    'square',
+    'landscape',
+    'portrait',
+    'landscape_4_3',
+    'portrait_3_4',
+    'landscape_16_9',
+    'portrait_9_16',
+  ] as ImageAspect[]
+  let image = {
+    id: 'root',
+    ownerId: 1,
+    prompt: 'Original composition',
+    aspect: aspects[0],
+    lineage: createImageLineage('Original composition', aspects[0], 'series'),
+  }
+  for (const aspect of aspects.slice(1)) {
+    image = {
+      ...image,
+      id: aspect,
+      aspect,
+      prompt: `Compose ${aspect}`,
+      lineage: createImageLineage(
+        `Compose ${aspect}`,
+        aspect,
+        'unused',
+        imageEditSource(image, 1)
+      ),
+    }
+  }
+  assert.deepEqual(
+    imageEditSource(image, 1).context.map((turn) => turn.aspect),
+    aspects
+  )
 })
 
 test('history covers group an entire editing tree but keep unrelated creations separate', () => {

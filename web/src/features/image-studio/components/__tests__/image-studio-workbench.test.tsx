@@ -92,14 +92,16 @@ function action(label: string, scope: ParentNode = document) {
   assert.ok(element instanceof HTMLElement, label)
   return element
 }
-function chooseAspect(label: string) {
+function chooseAspect(label: string, ratio?: string) {
   flushSync(() => {
     const size = container.querySelector('button[aria-haspopup="dialog"]')
     assert.ok(size instanceof HTMLButtonElement)
     size.click()
   })
   const option = [...document.querySelectorAll('[role="dialog"] button')].find(
-    (button) => button.textContent?.startsWith(label)
+    (button) =>
+      button.textContent?.startsWith(label) &&
+      (!ratio || button.textContent.endsWith(ratio))
   )
   assert.ok(option instanceof HTMLButtonElement)
   flushSync(() => option.click())
@@ -613,14 +615,18 @@ describe('image studio workbench', () => {
     }
   })
 
-  test('offers all three approved canvases and keeps automatic size unavailable', () => {
+  test('offers seven approved canvases and keeps automatic size unavailable', () => {
     renderWorkbench()
     for (const [label, ratio] of [
       ['Portrait', '2:3'],
       ['Landscape', '3:2'],
+      ['Landscape', '4:3'],
+      ['Portrait', '3:4'],
+      ['Landscape', '16:9'],
+      ['Portrait', '9:16'],
       ['Square image', '1:1'],
     ]) {
-      chooseAspect(label)
+      chooseAspect(label, ratio)
       assert.ok(
         container.querySelector(`button[aria-label="Image size: ${ratio}"]`)
       )

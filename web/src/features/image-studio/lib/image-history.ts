@@ -1,4 +1,4 @@
-import { imageAspectMetadata, type ImageAspect } from '../types'
+import { imageAspectMetadata, isImageAspect, type ImageAspect } from '../types'
 import type { ImageLineage } from './image-edit-context'
 import { decodePngDimensions, maxImageBytes } from './image-generation'
 
@@ -63,12 +63,7 @@ function normalizeImageHistoryItem(
   let aspect: ImageAspect | null = null
   if (isLegacySquare) {
     aspect = 'square'
-  } else if (
-    item.aspect === 'square' ||
-    item.aspect === 'xiaohongshu' ||
-    item.aspect === 'landscape' ||
-    item.aspect === 'portrait'
-  ) {
+  } else if (isImageAspect(item.aspect)) {
     aspect = item.aspect
   }
   if (!aspect) return null

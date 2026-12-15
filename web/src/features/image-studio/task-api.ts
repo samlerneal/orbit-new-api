@@ -9,7 +9,11 @@ import {
   referenceImageFiles,
   type ImageReferences,
 } from './lib/image-references'
-import type { ImageAspect, ImageGenerationResponse } from './types'
+import {
+  isSelectableImageAspect,
+  type ImageAspect,
+  type ImageGenerationResponse,
+} from './types'
 
 export type ImageTaskStatus = {
   id: string
@@ -63,6 +67,9 @@ export async function submitImageTask(
   reference?: ImageReferences,
   context?: ImageContextTurn[]
 ): Promise<void> {
+  if (!isSelectableImageAspect(aspect)) {
+    throw new Error('Unsupported image aspect')
+  }
   const files = referenceImageFiles(reference)
   const config = await imageTaskRequest(device, signal)
   config.headers = {

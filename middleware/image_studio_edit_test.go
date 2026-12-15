@@ -32,6 +32,10 @@ func TestImageStudioEditValidatesReferencesBeforeRelay(t *testing.T) {
 		{"png square", "square", "", pngBytes.Bytes(), 1, true},
 		{"jpeg portrait", "portrait", "", jpegBytes.Bytes(), 1, true},
 		{"landscape", "landscape", "", pngBytes.Bytes(), 1, true},
+		{"4:3", "landscape_4_3", "", pngBytes.Bytes(), 1, true},
+		{"3:4", "portrait_3_4", "", pngBytes.Bytes(), 1, true},
+		{"16:9", "landscape_16_9", "", pngBytes.Bytes(), 1, true},
+		{"9:16", "portrait_9_16", "", pngBytes.Bytes(), 1, true},
 		{"missing", "square", "", nil, 0, false},
 		{"two images", "square", "", pngBytes.Bytes(), 2, true},
 		{"eight images", "square", "", pngBytes.Bytes(), 8, true},
@@ -79,10 +83,13 @@ func TestImageStudioEditValidatesReferencesBeforeRelay(t *testing.T) {
 			assert.Equal(t, []string{"low"}, form.Value["quality"])
 			assert.Equal(t, []string{"false"}, form.Value["stream"])
 			assert.Equal(t, []string{"png"}, form.Value["output_format"])
-			assert.Equal(t, imageStudioAspectPolicies[tc.aspect].size, form.Value["size"][0])
+			definition, known := constant.ImageStudioAspectByName(tc.aspect)
+			require.True(t, known)
+			assert.Equal(t, definition.Size(), form.Value["size"][0])
 			assert.Contains(t, form.Value["prompt"][0], "\n本轮修改要求：change color")
 			assert.NotContains(t, form.Value["prompt"][0], "将完整场景重新构图")
 			assert.Equal(t, tc.aspect == "square", common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization))
+			assert.Equal(t, definition.NormalizeCanvas, common.GetContextKeyBool(c, constant.ContextKeyImageStudioCanvasNormalization))
 			require.Len(t, form.File["image"], tc.count)
 			file := form.File["image"][0]
 			assert.True(t, strings.HasPrefix(file.Filename, "reference."))

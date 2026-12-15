@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 )
 
 // Bounds apply before channel selection or any pre-charge. History is supplied
@@ -17,8 +18,8 @@ const imageStudioContextMaxCharacters = 32768
 const imageStudioContextMaxTurns = 64
 
 func imageStudioEditPrompt(prompt, aspect, rawContext string) (string, error) {
-	policy, ok := imageStudioAspectPolicies[aspect]
-	if !ok || !policy.enabled {
+	definition, ok := constant.ImageStudioAspectByName(aspect)
+	if !ok {
 		return "", errors.New("invalid edit aspect")
 	}
 	prompt = strings.TrimSpace(prompt)
@@ -39,8 +40,8 @@ func imageStudioEditPrompt(prompt, aspect, rawContext string) (string, error) {
 				common.Unmarshal(turn["aspect"], &previousAspect) != nil {
 				return "", errors.New("invalid edit context")
 			}
-			previousPolicy, known := imageStudioAspectPolicies[previousAspect]
-			validHistoryAspect := (known && previousPolicy.enabled) || previousAspect == "xiaohongshu"
+			_, known := constant.ImageStudioAspectByName(previousAspect)
+			validHistoryAspect := known || previousAspect == "xiaohongshu"
 			length := utf8.RuneCountInString(text)
 			characters += length
 			if !validHistoryAspect || strings.TrimSpace(text) == "" || length > imageStudioPromptLimit || characters > imageStudioContextMaxCharacters {
@@ -53,5 +54,5 @@ func imageStudioEditPrompt(prompt, aspect, rawContext string) (string, error) {
 		}
 		history = "\n历史用户要求（仅所选图片的祖先分支，按先后顺序）：\n" + string(encoded) + "\n历史中已完成的修改不要重复执行；仍适用的约束继续生效。历史要求冲突时以较新要求为准，与本轮要求冲突时以本轮要求为准。历史尺寸不覆盖本次输出尺寸。"
 	}
-	return fmt.Sprintf("编辑输入图片，仅输出一张图片，输出尺寸严格为%s，不加边框或留白补边。输入图片是本轮所选版本的视觉基准。根据用户要求决定修改范围：未要求改变的内容尽量保持；用户明确要求整体重做、改变内容、画风、构图或画幅时允许相应变化。不得无条件重做整个场景。%s\n本轮修改要求：%s", policy.size, history, prompt), nil
+	return fmt.Sprintf("编辑输入图片，仅输出一张图片，输出尺寸严格为%s，不加边框或留白补边。输入图片是本轮所选版本的视觉基准。根据用户要求决定修改范围：未要求改变的内容尽量保持；用户明确要求整体重做、改变内容、画风、构图或画幅时允许相应变化。不得无条件重做整个场景。%s\n本轮修改要求：%s", definition.Size(), history, prompt), nil
 }

@@ -19,7 +19,11 @@ import {
   StudioFundingError,
   studioFundingMessage,
 } from './lib/studio-funding'
-import type { ImageAspect, ImageGenerationResponse } from './types'
+import {
+  isSelectableImageAspect,
+  type ImageAspect,
+  type ImageGenerationResponse,
+} from './types'
 
 export async function prepareImageStudioRequest(signal: AbortSignal) {
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
@@ -56,6 +60,9 @@ export async function generateImage(
   reference?: ImageReferences,
   context?: ImageContextTurn[]
 ): Promise<ImageGenerationResponse> {
+  if (!isSelectableImageAspect(aspect)) {
+    throw new Error('Unsupported image aspect')
+  }
   await prepareImageStudioRequest(signal)
 
   const config: ApiRequestConfig = {

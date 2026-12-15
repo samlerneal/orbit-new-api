@@ -555,7 +555,7 @@ try {
   assert.equal(await page.locator('[data-image-studio-composer]').count(), 1)
   await page.getByRole('button', { name: 'New creation', exact: true }).click()
   await page.getByRole('button', { name: /^Image size:/ }).click()
-  await page.getByRole('button', { name: /Landscape/ }).click()
+  await page.getByRole('button', { name: /^Landscape\s*3:2$/ }).click()
   await page.getByRole('button', { name: 'Confirm', exact: true }).click()
   await submit('Wide image', 2)
   assert.equal(await page.locator('[data-image-studio-filmstrip]').count(), 0)
@@ -695,7 +695,7 @@ try {
   await page
     .getByRole('button', { name: 'Image size: 1:1', exact: true })
     .click()
-  await page.getByRole('button', { name: /Portrait/ }).click()
+  await page.getByRole('button', { name: /^Portrait\s*2:3$/ }).click()
   await page.getByRole('button', { name: 'Confirm', exact: true }).click()
   await page.getByRole('button', { name: 'Continue', exact: true }).click()
   await page.waitForFunction(() => window.imageEditFixture.tasks.length === 5)
@@ -823,9 +823,178 @@ try {
     window.imageEditFixture.completeTask(window.imageEditFixture.tasks[0].id)
   )
   await page.getByAltText('Generated image', { exact: true }).waitFor()
+  const canvases = [
+    ['square', 'Square image', '1:1', 1024, 1024],
+    ['landscape', 'Landscape', '3:2', 1536, 1024],
+    ['portrait', 'Portrait', '2:3', 1024, 1536],
+    ['landscape_4_3', 'Landscape', '4:3', 1024, 768],
+    ['portrait_3_4', 'Portrait', '3:4', 768, 1024],
+    ['landscape_16_9', 'Landscape', '16:9', 1280, 720],
+    ['portrait_9_16', 'Portrait', '9:16', 720, 1280],
+  ]
+  // Both themes and short mobile viewports retain all seven controls and an
+  // accessible, scrollable dialog footer without horizontal overflow.
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 640 })
+    for (const dark of [false, true]) {
+      await verifyTheme(dark)
+      await page.getByRole('button', { name: /^Image size:/ }).click()
+      const dialog = page.getByRole('dialog', { name: 'Set image size' })
+      await dialog.waitFor()
+      assert.equal(await dialog.locator('button[aria-pressed]').count(), 8)
+      for (const [, label, ratio, expectedWidth, expectedHeight] of canvases) {
+        await dialog
+          .getByRole('button', { name: new RegExp(`^${label}\\s*${ratio}$`) })
+          .click()
+        assert.equal(
+          await dialog.locator('[data-size-result]').innerText(),
+          `Will use\n${expectedWidth} × ${expectedHeight}`
+        )
+      }
+      const geometry = await dialog.evaluate((element) => {
+        const bounds = element.getBoundingClientRect()
+        return {
+          inside:
+            bounds.left >= 0 &&
+            bounds.right <= innerWidth &&
+            bounds.top >= 0 &&
+            bounds.bottom <= innerHeight,
+          horizontalOverflow: element.scrollWidth > element.clientWidth,
+          labelsInside: [
+            ...element.querySelectorAll('button[aria-pressed]'),
+          ].every((button) => {
+            const bounds = button.getBoundingClientRect()
+            const label = button.children[1].getBoundingClientRect()
+            return label.left >= bounds.left && label.right <= bounds.right
+          }),
+        }
+      })
+      assert.deepEqual(geometry, {
+        inside: true,
+        horizontalOverflow: false,
+        labelsInside: true,
+      })
+      if (process.env.IMAGE_UI_SCREENSHOT_DIRECTORY) {
+        await dialog.screenshot({
+          path: path.join(
+            process.env.IMAGE_UI_SCREENSHOT_DIRECTORY,
+            `seven-canvases-${width}-${dark ? 'dark' : 'light'}.png`
+          ),
+          animations: 'disabled',
+        })
+      }
+      await dialog.getByRole('button', { name: /^Automatic/ }).click()
+      assert.equal(
+        await dialog
+          .getByRole('button', { name: 'Confirm', exact: true })
+          .isDisabled(),
+        true
+      )
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    }
+  }
+  // New canvases survive actual generation, browser history reuse, editing,
+  // pause + reload recovery, and a second explicitly continued request.
+  for (const [
+    aspect,
+    label,
+    ratio,
+    expectedWidth,
+    expectedHeight,
+  ] of canvases.slice(3)) {
+    await page
+      .getByRole('button', { name: 'New creation', exact: true })
+      .click()
+    await page.getByRole('button', { name: /^Image size:/ }).click()
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: new RegExp(`^${label}\\s*${ratio}$`) })
+      .click()
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await prompt.fill(`Canvas ${aspect}`)
+    const before = await page.evaluate(
+      () => window.imageEditFixture.tasks.length
+    )
+    await page
+      .getByRole('button', { name: 'Generate image', exact: true })
+      .click()
+    await page.waitForFunction(
+      (count) => window.imageEditFixture.tasks.length === count + 1,
+      before
+    )
+    assert.equal(
+      await page.evaluate(() => window.imageEditFixture.tasks.at(-1).aspect),
+      aspect
+    )
+    await page.evaluate(() =>
+      window.imageEditFixture.completeTask(
+        window.imageEditFixture.tasks.at(-1).id
+      )
+    )
+    const picture = page.getByAltText('Generated image', { exact: true })
+    await picture.waitFor()
+    assert.deepEqual(
+      await picture.evaluate((image) => ({
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+      })),
+      { width: expectedWidth, height: expectedHeight }
+    )
+    await page
+      .getByRole('button', { name: 'Reuse prompt and settings', exact: true })
+      .click()
+    assert.equal(await prompt.inputValue(), `Canvas ${aspect}`)
+    assert.equal(
+      await page
+        .getByRole('button', { name: `Image size: ${ratio}`, exact: true })
+        .count(),
+      1
+    )
+    await page.getByRole('button', { name: 'Edit image', exact: true }).click()
+    await prompt.fill(`Edit ${aspect}`)
+    await page
+      .getByRole('button', { name: 'Generate image', exact: true })
+      .click()
+    await page.waitForFunction(
+      (count) => window.imageEditFixture.tasks.length === count + 2,
+      before
+    )
+    await page.getByRole('button', { name: 'Pause batch', exact: true }).click()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Continue"]')
+          ?.getAttribute('aria-disabled') !== 'true'
+    )
+    await page.reload()
+    await page.addScriptTag({ url: 'https://image-edit.test/edit.js' })
+    await page.evaluate(() => window.imageEditFixture.mountRecoverable())
+    await page.getByText('Paused', { exact: true }).waitFor()
+    await page
+      .getByRole('button', { name: `Image size: ${ratio}`, exact: true })
+      .waitFor()
+    assert.equal(await prompt.inputValue(), `Edit ${aspect}`)
+    assert.equal(
+      await page.getByAltText('Reference image', { exact: true }).count(),
+      1
+    )
+    assert.equal(
+      await page.evaluate(() => window.imageEditFixture.tasks.length),
+      0
+    )
+    await page.getByRole('button', { name: 'Continue', exact: true }).click()
+    await page.waitForFunction(() => window.imageEditFixture.tasks.length === 1)
+    const resumed = await page.evaluate(() => window.imageEditFixture.tasks[0])
+    assert.equal(resumed.aspect, aspect)
+    assert.deepEqual(resumed.context, [{ prompt: `Canvas ${aspect}`, aspect }])
+    await page.evaluate(() =>
+      window.imageEditFixture.completeTask(window.imageEditFixture.tasks[0].id)
+    )
+    await picture.waitFor()
+  }
   assert.deepEqual(errors, [])
   console.log(
-    'PASS: edit ancestry, 8 references, pause/continue/full draft edits, reload interruption, independent albums, single-image layout and 320/390/1024/1440 dark/light geometry; model requests=0'
+    'PASS: seven canvas selections, four new canvas delivery/reuse/edit/pause/reload paths, 8 references, interruption, independent albums and 320/390/1024/1440 dark/light geometry; model requests=0'
   )
 } catch (error) {
   if (page) {

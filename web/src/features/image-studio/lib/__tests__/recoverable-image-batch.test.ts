@@ -3,7 +3,11 @@ import { after, before, test } from 'node:test'
 import { deflateSync } from 'node:zlib'
 
 import type { ImageTaskStatus } from '../../task-api'
-import type { GeneratedImage, ImageGenerationResponse } from '../../types'
+import type {
+  GeneratedImage,
+  ImageAspect,
+  ImageGenerationResponse,
+} from '../../types'
 import type { ImageBatchCheckpoint } from '../image-batch-storage'
 import { imageEditSource } from '../image-edit-context'
 import type { ImageHistoryItem } from '../image-history'
@@ -30,25 +34,35 @@ function chunk(type: string, bytes: Uint8Array) {
   output.writeUInt32BE(crc32(output.subarray(4, -4)), output.length - 4)
   return output
 }
-const header = Buffer.alloc(13)
-header.writeUInt32BE(1024)
-header.writeUInt32BE(1024, 4)
-header[8] = 8
-header[9] = 6
-const png = Buffer.concat([
-  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-  chunk('IHDR', header),
-  chunk('IDAT', deflateSync(Buffer.alloc((1024 * 4 + 1) * 1024))),
-  chunk('IEND', Buffer.alloc(0)),
-]).toString('base64')
+function pngBase64(width: number, height: number) {
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width)
+  header.writeUInt32BE(height, 4)
+  header[8] = 8
+  header[9] = 6
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc((width * 4 + 1) * height))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64')
+}
+const png = pngBase64(1024, 1024)
 const result: ImageGenerationResponse = {
   data: [{ b64_json: png }],
   delivery_token: 'receipt-proof',
 }
 const originalBitmap = globalThis.createImageBitmap
 before(() => {
-  globalThis.createImageBitmap = async () =>
-    ({ width: 1024, height: 1024, close() {} }) as ImageBitmap
+  globalThis.createImageBitmap = async (blob) => {
+    const bytes = await (blob as Blob).slice(0, 33).arrayBuffer()
+    const header = new DataView(bytes)
+    return {
+      width: header.getUint32(16),
+      height: header.getUint32(20),
+      close() {},
+    } as ImageBitmap
+  }
 })
 after(() => {
   globalThis.createImageBitmap = originalBitmap
@@ -180,6 +194,46 @@ test('delivery stages decoded bytes before receipt and displays only confirmed i
   }
   assert.equal(f.record, null)
   batch.dispose()
+})
+
+test('new canvas delivery accepts only exact pixels before confirming billing', async () => {
+  const presets: [ImageAspect, number, number][] = [
+    ['landscape_4_3', 1024, 768],
+    ['portrait_3_4', 768, 1024],
+    ['landscape_16_9', 1280, 720],
+    ['portrait_9_16', 720, 1280],
+  ]
+  for (const [aspect, width, height] of presets) {
+    for (const exact of [false, true]) {
+      const f = fixture()
+      f.dependencies.receive = async () => ({
+        ...result,
+        data: [
+          {
+            b64_json: pngBase64(
+              width * (exact ? 1 : 2),
+              height * (exact ? 1 : 2)
+            ),
+          },
+        ],
+      })
+      const batch = createRecoverableImageBatch(
+        f.scope,
+        () => {},
+        f.saveImage,
+        f.dependencies
+      )
+      assert.equal(await batch.generate('New canvas', aspect), exact)
+      assert.equal(f.delivered.size, exact ? 1 : 0)
+      assert.equal(f.history.length, exact ? 1 : 0)
+      if (exact) {
+        assert.equal(f.history[0].aspect, aspect)
+        assert.equal(f.history[0].width, width)
+        assert.equal(f.history[0].height, height)
+      }
+      batch.dispose()
+    }
+  }
 })
 
 test('immediate pause cancels the in-flight image and Continue starts a new attempt', async () => {

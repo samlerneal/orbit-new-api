@@ -57,6 +57,7 @@ const (
 	ContextKeySystemPromptOverride ContextKey = "system_prompt_override"
 	// Only the server-owned Image Studio square policy may downsample a square source.
 	ContextKeyImageStudioSquareNormalization ContextKey = "image_studio_square_normalization"
+	ContextKeyImageStudioCanvasNormalization ContextKey = "image_studio_canvas_normalization"
 	ContextKeyImageStudioUsesKey             ContextKey = "image_studio_uses_key"
 	ContextKeyImageStudioActorID             ContextKey = "image_studio_actor_id"
 

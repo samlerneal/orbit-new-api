@@ -5,7 +5,15 @@ import type {
 import type { ImageEditSource, ImageLineage } from './lib/image-edit-context'
 import type { ImageReferences } from './lib/image-references'
 
-export type ImageAspect = 'square' | 'xiaohongshu' | 'landscape' | 'portrait'
+export type ImageAspect =
+  | 'square'
+  | 'xiaohongshu'
+  | 'landscape'
+  | 'portrait'
+  | 'landscape_4_3'
+  | 'portrait_3_4'
+  | 'landscape_16_9'
+  | 'portrait_9_16'
 
 export const imageAspectMetadata: Record<
   ImageAspect,
@@ -35,6 +43,44 @@ export const imageAspectMetadata: Record<
     size: '1024×1536 PNG',
     width: 1024,
   },
+  landscape_4_3: {
+    aspect: 'landscape_4_3',
+    height: 768,
+    size: '1024×768 PNG',
+    width: 1024,
+  },
+  portrait_3_4: {
+    aspect: 'portrait_3_4',
+    height: 1024,
+    size: '768×1024 PNG',
+    width: 768,
+  },
+  landscape_16_9: {
+    aspect: 'landscape_16_9',
+    height: 720,
+    size: '1280×720 PNG',
+    width: 1280,
+  },
+  portrait_9_16: {
+    aspect: 'portrait_9_16',
+    height: 1280,
+    size: '720×1280 PNG',
+    width: 720,
+  },
+}
+
+/** Includes retired presets for existing browser history and editing ancestry. */
+export function isImageAspect(value: unknown): value is ImageAspect {
+  return typeof value === 'string' && Object.hasOwn(imageAspectMetadata, value)
+}
+
+export type SelectableImageAspect = Exclude<ImageAspect, 'xiaohongshu'>
+
+/** New requests cannot revive retired history-only presets. */
+export function isSelectableImageAspect(
+  value: unknown
+): value is SelectableImageAspect {
+  return isImageAspect(value) && value !== 'xiaohongshu'
 }
 
 export type ImageGenerationResponse = {

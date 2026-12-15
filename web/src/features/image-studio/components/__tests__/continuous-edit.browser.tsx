@@ -11,7 +11,7 @@ import type { ImageGenerationRequest } from '../../hooks/use-image-generation'
 import type { ImageContextTurn } from '../../lib/image-edit-context'
 import { referenceImageFiles } from '../../lib/image-references'
 import { imageBatchDependencies } from '../../lib/recoverable-image-batch'
-import type { ImageAspect } from '../../types'
+import { imageAspectMetadata, type ImageAspect } from '../../types'
 import { ImageStudioWorkbench } from '../image-studio-workbench'
 
 export { saveImageHistoryItem } from '../../lib/image-history'
@@ -72,8 +72,8 @@ const request: ImageGenerationRequest = async (
   context
 ) => {
   const canvas = document.createElement('canvas')
-  canvas.width = aspect === 'landscape' ? 1536 : 1024
-  canvas.height = aspect === 'portrait' ? 1536 : 1024
+  canvas.width = imageAspectMetadata[aspect].width
+  canvas.height = imageAspectMetadata[aspect].height
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Missing canvas')
   ctx.fillStyle =

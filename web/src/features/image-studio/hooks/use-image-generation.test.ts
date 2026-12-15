@@ -429,6 +429,10 @@ describe('image generation request lifecycle', () => {
       portrait: portraitPngBase64,
       square: squarePngBase64,
       xiaohongshu: pngBase64(1056, 1408),
+      landscape_4_3: pngBase64(1024, 768),
+      portrait_3_4: pngBase64(768, 1024),
+      landscape_16_9: pngBase64(1280, 720),
+      portrait_9_16: pngBase64(720, 1280),
     }
     mock.method(URL, 'createObjectURL', () => 'blob:generated')
     const lifecycle = createImageGenerationLifecycle(
@@ -437,9 +441,39 @@ describe('image generation request lifecycle', () => {
       () => undefined
     )
 
-    for (const aspect of ['square', 'landscape', 'portrait'] as const) {
+    for (const aspect of [
+      'square',
+      'landscape',
+      'portrait',
+      'landscape_4_3',
+      'portrait_3_4',
+      'landscape_16_9',
+      'portrait_9_16',
+    ] as ImageAspect[]) {
       await lifecycle.generate('fixture', aspect)
       assert.equal(lifecycle.getState().status, 'success')
+      assert.equal(lifecycle.getState().images[0].aspect, aspect)
+    }
+  })
+
+  test('new canvases reject a valid image with the right ratio but wrong delivery pixels', async () => {
+    for (const [aspect, width, height] of [
+      ['landscape_4_3', 2048, 1536],
+      ['portrait_3_4', 1536, 2048],
+      ['landscape_16_9', 2560, 1440],
+      ['portrait_9_16', 1440, 2560],
+    ] as const) {
+      const lifecycle = createImageGenerationLifecycle(
+        () =>
+          Promise.resolve({ data: [{ b64_json: pngBase64(width, height) }] }),
+        () => undefined
+      )
+      assert.equal(
+        await lifecycle.generate('fixture', aspect as ImageAspect),
+        false
+      )
+      assert.equal(lifecycle.getState().status, 'error')
+      assert.deepEqual(lifecycle.getState().images, [])
     }
   })
 

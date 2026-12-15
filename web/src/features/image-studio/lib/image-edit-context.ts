@@ -1,4 +1,4 @@
-import type { ImageAspect } from '../types'
+import { isImageAspect, type ImageAspect } from '../types'
 
 export type ImageContextTurn = { prompt: string; aspect: ImageAspect }
 export type ImageLineage = {
@@ -38,7 +38,7 @@ export function isImageLineage(value: unknown): value is ImageLineage {
       !turn ||
       typeof turn.prompt !== 'string' ||
       !turn.prompt.trim() ||
-      !['square', 'landscape', 'portrait', 'xiaohongshu'].includes(turn.aspect)
+      !isImageAspect(turn.aspect)
     ) {
       return false
     }

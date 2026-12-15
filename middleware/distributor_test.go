@@ -37,9 +37,14 @@ func TestNormalizeImageStudioRequestAppliesIndependentAspectPolicies(t *testing.
 	for _, testCase := range []struct {
 		aspect string
 		size   string
+		ratio  string
 	}{
 		{aspect: "square", size: "1024x1024"},
 		{aspect: "landscape", size: "1536x1024"},
+		{aspect: "landscape_4_3", size: "1024x768", ratio: "4:3"},
+		{aspect: "portrait_3_4", size: "768x1024", ratio: "3:4"},
+		{aspect: "landscape_16_9", size: "1280x720", ratio: "16:9"},
+		{aspect: "portrait_9_16", size: "720x1280", ratio: "9:16"},
 	} {
 		t.Run(testCase.aspect, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -55,10 +60,14 @@ func TestNormalizeImageStudioRequestAppliesIndependentAspectPolicies(t *testing.
 			require.NoError(t, common.Unmarshal(body, &request))
 			if testCase.aspect == "square" {
 				assert.Equal(t, "输出画布要求：仅生成一张正方形图片，整体画布宽高比严格为1:1，目标尺寸1024×1024。将完整场景重新构图到正方形画布中，不使用横向或竖向画布，不加边框或留白补边。场景里的长条物体、横向景物、竖向人物都不改变画布比例。\n场景内容：safe\n最终输出必须是正方形画布，宽高比1:1，保留主要主体的完整性。", request.Prompt)
-			} else {
+			} else if testCase.aspect == "landscape" {
 				assert.Equal(t, "输出画布要求：仅生成一张横向图片，整体画布宽高比严格为3:2，目标尺寸宽1536像素、高1024像素。将完整场景重新构图到横向画布中，不使用正方形或竖向画布，不加边框或留白补边。场景里的竖向人物、细长建筑不改变画布比例。\n场景内容：safe\n最终输出必须是横向画布，宽高比3:2，保留主要主体的完整性。", request.Prompt)
+			} else {
+				assert.Contains(t, request.Prompt, "整体画布宽高比严格为"+testCase.ratio)
+				assert.Contains(t, request.Prompt, "\n场景内容：safe\n")
 			}
 			assert.Equal(t, testCase.aspect == "square", common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization))
+			assert.Equal(t, testCase.ratio != "", common.GetContextKeyBool(c, constant.ContextKeyImageStudioCanvasNormalization))
 			request.Prompt = "safe"
 			body, err = common.Marshal(request)
 			require.NoError(t, err)

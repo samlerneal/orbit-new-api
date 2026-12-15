@@ -13,7 +13,11 @@ import {
 import { cn } from '@/lib/utils'
 
 import { studioAspects } from '../lib/studio-aspects'
-import { imageAspectMetadata, type ImageAspect } from '../types'
+import {
+  imageAspectMetadata,
+  isSelectableImageAspect,
+  type ImageAspect,
+} from '../types'
 
 interface StudioSizeDialogProps {
   aspect: ImageAspect
@@ -29,7 +33,7 @@ export function StudioSizeDialog(props: StudioSizeDialogProps) {
   const dimensions = automatic ? null : imageAspectMetadata[pending]
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className='gap-5 sm:max-w-sm'>
+      <DialogContent className='max-h-[90dvh] gap-5 overflow-y-auto sm:max-w-sm'>
         <DialogTitle>{t('Set image size')}</DialogTitle>
         <DialogDescription className='sr-only'>
           {t('Choose the canvas for your next image.')}
@@ -40,20 +44,25 @@ export function StudioSizeDialog(props: StudioSizeDialogProps) {
           </span>
           <span>{automatic ? t('Determined by the model') : '1K'}</span>
         </div>
-        <div className='grid grid-cols-4 gap-2' aria-label={t('Image size')}>
+        <div
+          className='grid grid-cols-3 gap-2 min-[360px]:grid-cols-4'
+          aria-label={t('Image size')}
+        >
           <button
             type='button'
             aria-pressed={automatic}
             onClick={() => setPending('auto')}
             className={cn(
-              'flex min-w-0 flex-col items-center gap-2 rounded-lg border px-1 py-3 text-sm',
+              'flex min-w-0 flex-col items-center gap-2 rounded-lg border px-0 py-3 text-xs sm:px-1 sm:text-sm',
               automatic && 'border-primary bg-primary/10 text-primary'
             )}
           >
             <span className='grid size-8 place-items-center'>
               <HugeiconsIcon icon={FlashIcon} size={24} aria-hidden='true' />
             </span>
-            <span>{t('Automatic')}</span>
+            <span className='max-w-full [overflow-wrap:anywhere]'>
+              {t('Automatic')}
+            </span>
             <span className='text-muted-foreground text-xs'>auto</span>
           </button>
           {studioAspects.map((option) => (
@@ -63,7 +72,7 @@ export function StudioSizeDialog(props: StudioSizeDialogProps) {
               aria-pressed={pending === option.value}
               onClick={() => setPending(option.value)}
               className={cn(
-                'flex min-w-0 flex-col items-center gap-2 rounded-lg border px-1 py-3 text-sm',
+                'flex min-w-0 flex-col items-center gap-2 rounded-lg border px-0 py-3 text-xs sm:px-1 sm:text-sm',
                 pending === option.value &&
                   'border-primary bg-primary/10 text-primary'
               )}
@@ -79,7 +88,9 @@ export function StudioSizeDialog(props: StudioSizeDialogProps) {
                   )}
                 />
               </span>
-              <span>{t(option.label)}</span>
+              <span className='max-w-full [overflow-wrap:anywhere]'>
+                {t(option.label)}
+              </span>
               <span className='text-muted-foreground text-xs'>
                 {option.ratio}
               </span>
@@ -115,9 +126,9 @@ export function StudioSizeDialog(props: StudioSizeDialogProps) {
           </Button>
           <Button
             size='lg'
-            disabled={automatic}
+            disabled={!isSelectableImageAspect(pending)}
             onClick={() => {
-              if (pending === 'auto') return
+              if (!isSelectableImageAspect(pending)) return
               props.onConfirm(pending)
               props.onOpenChange(false)
             }}

@@ -153,12 +153,28 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 		{"edit landscape", "landscape", "1536x1024", 1536, 1024, http.StatusOK, true},
 		{"edit portrait", "portrait", "1024x1536", 1024, 1536, http.StatusOK, true},
 		{"edit mismatched dimensions", "square", "1024x1024", 1536, 1024, http.StatusInternalServerError, true},
+		{"4:3 generation", "landscape_4_3", "1024x768", 1448, 1086, http.StatusOK, false},
+		{"3:4 generation", "portrait_3_4", "768x1024", 1086, 1448, http.StatusOK, false},
+		{"16:9 generation", "landscape_16_9", "1280x720", 1672, 941, http.StatusOK, false},
+		{"9:16 generation", "portrait_9_16", "720x1280", 941, 1672, http.StatusOK, false},
+		{"4:3 edit", "landscape_4_3", "1024x768", 1448, 1086, http.StatusOK, true},
+		{"3:4 edit", "portrait_3_4", "768x1024", 1086, 1448, http.StatusOK, true},
+		{"16:9 edit", "landscape_16_9", "1280x720", 1672, 941, http.StatusOK, true},
+		{"9:16 edit", "portrait_9_16", "720x1280", 941, 1672, http.StatusOK, true},
+		{"4:3 wrong ratio", "landscape_4_3", "1024x768", 1536, 1024, http.StatusInternalServerError, false},
+		{"9:16 wrong ratio edit", "portrait_9_16", "720x1280", 1024, 1536, http.StatusInternalServerError, true},
+		{"4:3 upscale", "landscape_4_3", "1024x768", 512, 384, http.StatusInternalServerError, false},
+		{"4:3 corrupt PNG edit", "landscape_4_3", "1024x768", 1448, 1086, http.StatusInternalServerError, true},
 		{"spool durable result", "square", "1024x1024", 1024, 1024, http.StatusOK, false},
 		{"spool write failure", "square", "1024x1024", 1024, 1024, http.StatusServiceUnavailable, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupModelListControllerTestDB(t)
 			require.NoError(t, db.AutoMigrate(&model.Log{}, &model.UserSubscription{}, &model.BonusBalance{}, &model.WalletConsumeRecord{}))
+			delivery := strings.Contains(tc.aspect, "_")
+			if delivery {
+				require.NoError(t, db.AutoMigrate(&model.ImageTaskBilling{}, &model.ImageTaskLogReceipt{}, &model.Token{}, &model.SubscriptionPlan{}, &model.QuotaData{}))
+			}
 			service.InitHttpClient()
 			oldRetry, oldMemory, oldBatch, oldLog, oldErrorLog, oldQuota := common.RetryTimes, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.ErrorLogEnabled, common.QuotaPerUnit
 			oldPrices, err := common.Marshal(ratio_setting.GetModelPriceCopy())
@@ -187,7 +203,11 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 			require.NoError(t, png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, tc.width, tc.height))))
 			var extraReference bytes.Buffer
 			require.NoError(t, png.Encode(&extraReference, image.NewNRGBA(image.Rect(0, 0, 32, 48))))
-			response := fmt.Sprintf(`{"size":"%dx%d","data":[{"b64_json":"%s"}],"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}`, tc.width, tc.height, base64.StdEncoding.EncodeToString(encoded.Bytes()))
+			outputPNG := encoded.Bytes()
+			if tc.name == "4:3 corrupt PNG edit" {
+				outputPNG = outputPNG[:40]
+			}
+			response := fmt.Sprintf(`{"size":"%dx%d","data":[{"b64_json":"%s"}],"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}`, tc.width, tc.height, base64.StdEncoding.EncodeToString(outputPNG))
 			var sends atomic.Int32
 			path := "/pg/images/generations"
 			if tc.edit {
@@ -254,7 +274,67 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 				request = studioEditTestRequest(t, tc.aspect, encoded.Bytes(), extraReference.Bytes())
 			}
 			recorder := httptest.NewRecorder()
-			if strings.HasPrefix(tc.name, "spool ") {
+			if delivery {
+				// Exercise the protocol-2 task HTTP dispatch, then the real
+				// distributor, playground controller, relay and billing paths.
+				// Authentication is the only caller-context fixture here.
+				previousStore := service.ImageTasks
+				store, err := service.OpenImageTaskStore(filepath.Join(t.TempDir(), "tasks"))
+				require.NoError(t, err)
+				service.ImageTasks = store
+				t.Cleanup(func() {
+					require.NoError(t, store.Close(context.Background()))
+					service.ImageTasks = previousStore
+				})
+				authenticated := func(c *gin.Context) { c.Set("id", userID) }
+				taskPath := "/pg/image-tasks/generations"
+				if tc.edit {
+					taskPath = "/pg/image-tasks/edits"
+				}
+				engine.POST(taskPath, authenticated, SubmitImageStudioTask(engine, tc.edit))
+				engine.GET("/pg/image-tasks/:id/result", authenticated, GetImageStudioTaskResult)
+				engine.PUT("/pg/image-tasks/:id/receipt", authenticated, AcknowledgeImageStudioTask)
+				id := imageTaskHTTPID(23)
+				const device = "00000000-0000-4000-8000-000000000009"
+				request.URL.Path, request.RequestURI = taskPath, taskPath
+				request.Header.Set("X-Image-Studio-Protocol", "2")
+				request.Header.Set("X-Image-Studio-Device", device)
+				request.Header.Set("X-Image-Task-Id", id)
+				engine.ServeHTTP(recorder, request)
+				require.Equal(t, http.StatusAccepted, recorder.Code, recorder.Body.String())
+				require.NoError(t, store.Close(context.Background()))
+				var payer model.User
+				require.NoError(t, db.First(&payer, userID).Error)
+				assert.Zero(t, payer.UsedQuota, "generation alone must not settle")
+				assert.Zero(t, payer.RequestCount)
+				var count int64
+				require.NoError(t, db.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&count).Error)
+				assert.Zero(t, count)
+				resultRequest := httptest.NewRequest(http.MethodGet, "/pg/image-tasks/"+id+"/result", nil)
+				resultRequest.Header.Set("X-Image-Studio-Device", device)
+				recorder = httptest.NewRecorder()
+				engine.ServeHTTP(recorder, resultRequest)
+				if tc.status == http.StatusOK {
+					require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+					assert.Equal(t, initialQuota-imageCharge, payer.Quota)
+					proof := gjson.GetBytes(recorder.Body.Bytes(), "delivery_token").String()
+					require.Len(t, proof, 64)
+					for attempt := 0; attempt < 2; attempt++ {
+						receipt := httptest.NewRequest(http.MethodPut, "/pg/image-tasks/"+id+"/receipt", strings.NewReader(fmt.Sprintf(`{"delivery_token":"%s"}`, proof)))
+						receipt.Header.Set("X-Image-Studio-Device", device)
+						receipt.Header.Set("X-Image-Studio-Protocol", "2")
+						received := httptest.NewRecorder()
+						engine.ServeHTTP(received, receipt)
+						require.Equal(t, http.StatusOK, received.Code, received.Body.String())
+						assert.Equal(t, "received", gjson.GetBytes(received.Body.Bytes(), "state").String())
+					}
+				} else {
+					require.Equal(t, http.StatusGone, recorder.Code, recorder.Body.String())
+					assert.Equal(t, initialQuota, payer.Quota)
+					assert.NotContains(t, recorder.Body.String(), "delivery_token")
+					assert.NotContains(t, recorder.Body.String(), "b64_json")
+				}
+			} else if strings.HasPrefix(tc.name, "spool ") {
 				directory := filepath.Join(t.TempDir(), "tasks")
 				store, err := service.OpenImageTaskStore(directory)
 				require.NoError(t, err)
@@ -285,24 +365,29 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 			} else {
 				engine.ServeHTTP(recorder, request)
 			}
-			require.Equal(t, tc.status, recorder.Code, recorder.Body.String())
+			if !delivery || tc.status == http.StatusOK {
+				require.Equal(t, tc.status, recorder.Code, recorder.Body.String())
+			}
 			assert.Equal(t, int32(1), sends.Load())
 
 			wantQuota, wantUsed, wantCount, wantWalletStatus := initialQuota-imageCharge, imageCharge, 1, model.WalletConsumeStatusConsumed
 			if tc.status != http.StatusOK {
 				wantQuota, wantUsed, wantCount, wantWalletStatus = initialQuota, 0, 0, model.WalletConsumeStatusRefunded
-				assert.Equal(t, "IMAGE_STUDIO_GENERATION_FAILED", gjson.GetBytes(recorder.Body.Bytes(), "error.code").String())
+				if !delivery {
+					assert.Equal(t, "IMAGE_STUDIO_GENERATION_FAILED", gjson.GetBytes(recorder.Body.Bytes(), "error.code").String())
+				}
 			} else {
 				imageBytes, err := base64.StdEncoding.DecodeString(gjson.GetBytes(recorder.Body.Bytes(), "data.0.b64_json").String())
 				require.NoError(t, err)
 				decoded, err := png.Decode(bytes.NewReader(imageBytes))
 				require.NoError(t, err)
-				width, height := tc.width, tc.height
-				if tc.aspect == "square" {
-					width, height = 1024, 1024
-				}
+				var width, height int
+				_, err = fmt.Sscanf(tc.size, "%dx%d", &width, &height)
+				require.NoError(t, err)
 				assert.Equal(t, image.Rect(0, 0, width, height), decoded.Bounds())
-				assert.Equal(t, tc.size, gjson.GetBytes(recorder.Body.Bytes(), "size").String())
+				if !delivery {
+					assert.Equal(t, tc.size, gjson.GetBytes(recorder.Body.Bytes(), "size").String())
+				}
 			}
 			// Refund uses the existing asynchronous billing worker; wait for its committed state.
 			require.EventuallyWithT(t, func(collect *assert.CollectT) {
@@ -313,7 +398,17 @@ func TestImageStudioProMappedRelaySettlesOnceOrRefundsWithoutRetry(t *testing.T)
 					assert.Equal(collect, wantCount, user.RequestCount)
 				}
 				var records []model.WalletConsumeRecord
-				if assert.NoError(collect, db.Where("user_id = ?", userID).Find(&records).Error) && assert.Len(collect, records, 1) {
+				if delivery {
+					var records []model.ImageTaskBilling
+					if assert.NoError(collect, db.Where("user_id = ?", userID).Find(&records).Error) && assert.Len(collect, records, 1) {
+						state := "received"
+						if tc.status != http.StatusOK {
+							state = "cancelled"
+						}
+						assert.Equal(collect, state, records[0].State)
+						assert.Equal(collect, wantUsed, records[0].Actual)
+					}
+				} else if assert.NoError(collect, db.Where("user_id = ?", userID).Find(&records).Error) && assert.Len(collect, records, 1) {
 					assert.Equal(collect, wantWalletStatus, records[0].Status)
 				}
 			}, 3*time.Second, 10*time.Millisecond)

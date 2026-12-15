@@ -601,7 +601,11 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                             markDraftEdited()
                             referenceImage.clear()
                             setPrompt(displayedPrompt)
-                            setAspect(metadata.aspect)
+                            setAspect(
+                              metadata.aspect === 'xiaohongshu'
+                                ? 'portrait'
+                                : metadata.aspect
+                            )
                           }}
                         />
                         <StudioIconAction

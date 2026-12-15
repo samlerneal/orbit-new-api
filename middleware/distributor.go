@@ -38,29 +38,23 @@ type imageStudioRequest struct {
 }
 
 type imageStudioAspectPolicy struct {
-	size         string
-	enabled      bool
 	promptPrefix string
 	promptSuffix string
 }
 
 var imageStudioAspectPolicies = map[string]imageStudioAspectPolicy{
 	"square": {
-		size: "1024x1024", enabled: true,
 		promptPrefix: "输出画布要求：仅生成一张正方形图片，整体画布宽高比严格为1:1，目标尺寸1024×1024。将完整场景重新构图到正方形画布中，不使用横向或竖向画布，不加边框或留白补边。场景里的长条物体、横向景物、竖向人物都不改变画布比例。",
 		promptSuffix: "最终输出必须是正方形画布，宽高比1:1，保留主要主体的完整性。",
 	},
 	"landscape": {
-		size: "1536x1024", enabled: true,
 		promptPrefix: "输出画布要求：仅生成一张横向图片，整体画布宽高比严格为3:2，目标尺寸宽1536像素、高1024像素。将完整场景重新构图到横向画布中，不使用正方形或竖向画布，不加边框或留白补边。场景里的竖向人物、细长建筑不改变画布比例。",
 		promptSuffix: "最终输出必须是横向画布，宽高比3:2，保留主要主体的完整性。",
 	},
 	"portrait": {
-		size: "1024x1536", enabled: true,
 		promptPrefix: "输出画布要求：仅生成一张竖向图片，整体画布宽高比严格为2:3，目标尺寸宽1024像素、高1536像素。将完整场景重新构图到竖向画布中，不使用正方形或横向画布，不加边框或留白补边。场景里的横向景物、长条物体不改变画布比例。",
 		promptSuffix: "最终输出必须是竖向画布，宽高比2:3，保留主要主体的完整性。",
 	},
-	"custom": {enabled: false},
 }
 
 const imageStudioExpectedSizeContextKey = "image_studio_expected_size"
@@ -115,25 +109,28 @@ func normalizeImageStudioRequest(c *gin.Context) error {
 
 // Both studio endpoints own the model, price-affecting fields and aspect policy.
 func imageStudioSpecification(c *gin.Context, prompt, aspect string) (dto.ImageRequest, error) {
-	policy, known := imageStudioAspectPolicies[aspect]
-	if !known || !policy.enabled || policy.size == "" {
+	definition, known := constant.ImageStudioAspectByName(aspect)
+	if !known {
 		return dto.ImageRequest{}, errors.New("invalid image studio request")
 	}
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" || utf8.RuneCountInString(prompt) > imageStudioPromptLimit {
 		return dto.ImageRequest{}, errors.New("invalid image studio prompt")
 	}
-	if policy.promptPrefix != "" {
+	if policy, evaluated := imageStudioAspectPolicies[aspect]; evaluated {
 		// Preserve the evaluated wording independently for each aspect policy.
 		prompt = policy.promptPrefix + "\n场景内容：" + prompt + "\n" + policy.promptSuffix
+	} else {
+		prompt = fmt.Sprintf("输出画布要求：仅生成一张%s图片，整体画布宽高比严格为%s，目标尺寸宽%d像素、高%d像素。将完整场景构图到此画布中，不加边框或留白补边。\n场景内容：%s\n最终输出必须是%s画布，宽高比%s，保留主要主体的完整性。", definition.Orientation, definition.Ratio, definition.Width, definition.Height, prompt, definition.Orientation, definition.Ratio)
 	}
-	c.Set(imageStudioExpectedSizeContextKey, policy.size)
+	c.Set(imageStudioExpectedSizeContextKey, definition.Size())
 	common.SetContextKey(c, constant.ContextKeyImageStudioSquareNormalization, aspect == "square")
+	common.SetContextKey(c, constant.ContextKeyImageStudioCanvasNormalization, definition.NormalizeCanvas)
 	return dto.ImageRequest{
 		Model:          service.ImageStudioModel,
 		Prompt:         prompt,
 		N:              common.GetPointer(uint(1)),
-		Size:           policy.size,
+		Size:           definition.Size(),
 		Quality:        "low",
 		ResponseFormat: "b64_json",
 		OutputFormat:   []byte(`"png"`),

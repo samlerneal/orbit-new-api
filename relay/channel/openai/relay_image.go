@@ -86,9 +86,34 @@ func parseImageStudioSize(value string) (imageStudioDimensions, bool) {
 	return dimensions, value == fmt.Sprintf("%dx%d", dimensions.width, dimensions.height)
 }
 
-// prepareImageStudioPNG never crops, stretches, pads, or upscales a source.
+// Full-canvas downsampling allows only pixel rounding on the short edge. It
+// never crops, pads, or upscales; old square normalization remains independent.
+func canDownsampleImageStudioCanvas(actual, expected imageStudioDimensions) bool {
+	if !constant.IsImageStudioCanvasTarget(expected.width, expected.height) ||
+		actual.width < expected.width || actual.height < expected.height ||
+		actual.width > imageStudioMaxSourceEdge || actual.height > imageStudioMaxSourceEdge {
+		return false
+	}
+	// Compare relative aspect error to 0.1% using bounded integer products.
+	widthProduct := uint64(actual.width) * uint64(expected.height)
+	heightProduct := uint64(actual.height) * uint64(expected.width)
+	difference := widthProduct
+	if widthProduct >= heightProduct {
+		difference -= heightProduct
+	} else {
+		difference = heightProduct - widthProduct
+	}
+	if difference*1000 > heightProduct {
+		return false
+	}
+	if expected.width > expected.height {
+		return (uint64(actual.height)*uint64(expected.width)+uint64(actual.width)/2)/uint64(actual.width) == uint64(expected.height)
+	}
+	return (uint64(actual.width)*uint64(expected.height)+uint64(actual.height)/2)/uint64(actual.height) == uint64(expected.width)
+}
+
 // Validate both the compressed size and dimensions before allocating decoded pixels.
-func prepareImageStudioPNG(value string, expected imageStudioDimensions, normalizeSquare bool) (string, error) {
+func prepareImageStudioPNG(value string, expected imageStudioDimensions, normalizeSquare, normalizeCanvas bool) (string, error) {
 	if value == "" {
 		return "", newImageStudioValidationError(imageStudioReasonB64Missing, expected, imageStudioDimensions{})
 	}
@@ -122,6 +147,9 @@ func prepareImageStudioPNG(value string, expected imageStudioDimensions, normali
 	}
 	canDownsample := normalizeSquare && expected == (imageStudioDimensions{1024, 1024}) &&
 		dimensions.width == dimensions.height && dimensions.width >= expected.width
+	if normalizeCanvas {
+		canDownsample = canDownsample || canDownsampleImageStudioCanvas(dimensions, expected)
+	}
 	if dimensions.width > imageStudioMaxSourceEdge || dimensions.height > imageStudioMaxSourceEdge || (dimensions != expected && !canDownsample) {
 		return "", newImageStudioValidationError(imageStudioReasonDimensionMismatch, expected, dimensions)
 	}
@@ -169,11 +197,12 @@ func prepareImageStudioResponse(c *gin.Context, responseBody []byte) ([]byte, er
 		return nil, newImageStudioValidationError(imageStudioReasonB64Invalid, expected, imageStudioDimensions{})
 	}
 	normalizeSquare := common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization) && expectedSizeString == "1024x1024"
-	prepared, err := prepareImageStudioPNG(image.Get("b64_json").String(), expected, normalizeSquare)
+	normalizeCanvas := common.GetContextKeyBool(c, constant.ContextKeyImageStudioCanvasNormalization) && constant.IsImageStudioCanvasTarget(expected.width, expected.height)
+	prepared, err := prepareImageStudioPNG(image.Get("b64_json").String(), expected, normalizeSquare, normalizeCanvas)
 	if err != nil {
 		return nil, err
 	}
-	if !normalizeSquare {
+	if !normalizeSquare && !normalizeCanvas {
 		return responseBody, nil
 	}
 	responseBody, err = sjson.SetBytes(responseBody, "data.0.b64_json", prepared)
@@ -236,7 +265,9 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 			}
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
-		if common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization) && c.GetString(imageStudioExpectedSizeContextKey) == "1024x1024" {
+		expected, _ := parseImageStudioSize(c.GetString(imageStudioExpectedSizeContextKey))
+		normalizedCanvas := common.GetContextKeyBool(c, constant.ContextKeyImageStudioCanvasNormalization) && constant.IsImageStudioCanvasTarget(expected.width, expected.height)
+		if normalizedCanvas || (common.GetContextKeyBool(c, constant.ContextKeyImageStudioSquareNormalization) && c.GetString(imageStudioExpectedSizeContextKey) == "1024x1024") {
 			// The transformed JSON is uncompressed and no longer matches upstream validators.
 			for _, header := range []string{"Content-Encoding", "Content-MD5", "Digest", "Content-Digest", "Repr-Digest", "ETag"} {
 				resp.Header.Del(header)
