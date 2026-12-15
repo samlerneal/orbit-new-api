@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -100,42 +101,46 @@ func LogQuotaData(params QuotaDataLogParams) {
 func SaveQuotaDataCache() {
 	CacheQuotaDataLock.Lock()
 	defer CacheQuotaDataLock.Unlock()
-	size := len(CacheQuotaData)
-	// 如果缓存中有数据，就保存到数据库中
-	// 1. 先查询数据库中是否有数据
-	// 2. 如果有数据，就更新数据
-	// 3. 如果没有数据，就插入数据
-	for _, quotaData := range CacheQuotaData {
-		quotaDataDB := &QuotaData{}
-		DB.Table("quota_data").
-			Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-				quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
-			First(quotaDataDB)
-		if quotaDataDB.Id > 0 {
-			//quotaDataDB.Count += quotaData.Count
-			//quotaDataDB.Quota += quotaData.Quota
-			//DB.Table("quota_data").Save(quotaDataDB)
-			increaseQuotaData(quotaData)
-		} else {
-			DB.Table("quota_data").Create(quotaData)
+	saved := 0
+	for key, quotaData := range CacheQuotaData {
+		if err := DB.Transaction(func(tx *gorm.DB) error { return recordQuotaDataTx(tx, quotaData) }); err != nil {
+			common.SysError("quota-data cache flush failed")
+			continue
 		}
+		delete(CacheQuotaData, key)
+		saved++
 	}
-	CacheQuotaData = make(map[string]*QuotaData)
-	common.SysLog(fmt.Sprintf("保存数据看板数据成功，共保存%d条数据", size))
+	common.SysLog(fmt.Sprintf("保存数据看板数据成功，共保存%d条数据", saved))
 }
 
-func increaseQuotaData(quotaData *QuotaData) {
-	err := DB.Table("quota_data").
-		Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
-		Updates(map[string]interface{}{
-			"count":      gorm.Expr("count + ?", quotaData.Count),
-			"quota":      gorm.Expr("quota + ?", quotaData.Quota),
-			"token_used": gorm.Expr("token_used + ?", quotaData.TokenUsed),
-		}).Error
-	if err != nil {
-		common.SysLog(fmt.Sprintf("increaseQuotaData error: %s", err))
+// Both the cache exporter and delivered image tasks use the payer row as the
+// cross-process serialization point. Locking a missing quota-data dimension
+// alone cannot prevent two writers from inserting its first row.
+func recordQuotaDataTx(tx *gorm.DB, quotaData *QuotaData) error {
+	var user User
+	if err := lockForUpdate(tx.Unscoped()).Select("id").Where("id = ?", quotaData.UserID).First(&user).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
 	}
+	// Preserve historical export entries for physically removed users. Such a
+	// user cannot reserve a new image task, so there is no task writer to race.
+	var existing QuotaData
+	err := tx.Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
+		quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).First(&existing).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		entry := *quotaData
+		entry.Id = 0
+		return tx.Create(&entry).Error
+	}
+	if err != nil {
+		return err
+	}
+	// Updating one row also avoids multiplying increments if a historical
+	// deployment already created duplicate dimensions. No data is rewritten.
+	return tx.Model(&existing).Updates(map[string]interface{}{
+		"count":      gorm.Expr("count + ?", quotaData.Count),
+		"quota":      gorm.Expr("quota + ?", quotaData.Quota),
+		"token_used": gorm.Expr("token_used + ?", quotaData.TokenUsed),
+	}).Error
 }
 
 func GetQuotaDataByUsername(username string, startTime int64, endTime int64) (quotaData []*QuotaData, err error) {

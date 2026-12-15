@@ -89,6 +89,117 @@ try {
       .getByRole('heading', { name: 'Image studio workspace' })
       .waitFor()
   }
+  const verifyTheme = async (dark) => {
+    await page.evaluate(
+      (dark) => window.imageEditFixture.changeTheme(dark),
+      dark
+    )
+    await page.waitForFunction(
+      (dark) => document.documentElement.classList.contains('dark') === dark,
+      dark
+    )
+    await page.evaluate(async () => {
+      // Wait for the real stylesheet's finite color transitions, not a fixed
+      // delay or a test-only CSS override. Otherwise light text can be captured
+      // over the already-light page during an in-progress dark-to-light switch.
+      await new Promise(requestAnimationFrame)
+      await Promise.all(
+        document
+          .getAnimations()
+          .filter(
+            (animation) =>
+              animation.effect?.getComputedTiming().iterations !== Infinity
+          )
+          .map((animation) => animation.finished.catch(() => undefined))
+      )
+    })
+    assert.equal(await page.locator('[data-image-studio-page]').count(), 1)
+    const contrast = await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 1
+      const context = canvas.getContext('2d', { willReadFrequently: true })
+      const rgba = (color) => {
+        context.clearRect(0, 0, 1, 1)
+        context.fillStyle = color
+        context.fillRect(0, 0, 1, 1)
+        return [...context.getImageData(0, 0, 1, 1).data].map(
+          (value) => value / 255
+        )
+      }
+      const over = (foreground, background) =>
+        foreground
+          .slice(0, 3)
+          .map(
+            (value, index) =>
+              value * foreground[3] + background[index] * (1 - foreground[3])
+          )
+      const luminance = (rgb) =>
+        rgb
+          .map((value) =>
+            value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+          )
+          .reduce(
+            (sum, value, index) =>
+              sum + value * [0.2126, 0.7152, 0.0722][index],
+            0
+          )
+      return [
+        ...document.querySelectorAll(
+          '[data-image-studio-page] header button,[data-image-studio-actions] button,[data-image-studio-actions] a,[data-image-studio-config] select,[data-image-studio-config] input:not([type=file]),aside>button,[data-image-history-actions] button,[data-image-history-actions] a'
+        ),
+      ]
+        .filter(
+          (element) =>
+            !element.disabled &&
+            element.getAttribute('aria-disabled') !== 'true' &&
+            element.getBoundingClientRect().width > 0
+        )
+        .map((element) => {
+          const ancestors = []
+          for (
+            let current = element;
+            current;
+            current = current.parentElement
+          ) {
+            ancestors.unshift(current)
+          }
+          let background = [1, 1, 1]
+          for (const ancestor of ancestors) {
+            background = over(
+              rgba(getComputedStyle(ancestor).backgroundColor),
+              background
+            )
+          }
+          const foreground = over(
+            rgba(getComputedStyle(element).color),
+            background
+          )
+          const light = luminance(foreground),
+            dark = luminance(background)
+          return {
+            name:
+              element.getAttribute('aria-label') ||
+              element.textContent.trim() ||
+              element.value,
+            ratio:
+              (Math.max(light, dark) + 0.05) / (Math.min(light, dark) + 0.05),
+            minimum:
+              element.querySelector('svg') && !element.textContent.trim()
+                ? 3
+                : 4.5,
+            background: getComputedStyle(element).backgroundColor,
+            foreground: getComputedStyle(element).color,
+          }
+        })
+    })
+    assert.ok(
+      contrast.every((control) => control.ratio >= control.minimum),
+      JSON.stringify({ dark, contrast }, null, 2)
+    )
+    console.log(
+      `Theme ${dark ? 'dark' : 'light'}: ${contrast.length} visible enabled controls meet text/icon contrast; one workspace`
+    )
+  }
   await page.goto('https://image-edit.test/')
   await mount()
   const submit = async (prompt, count) => {
@@ -108,12 +219,28 @@ try {
     await page.waitForFunction(
       () => document.querySelector('aside button img') !== null
     )
+    await page.getByAltText('Generated image', { exact: true }).waitFor()
   }
   const edit = async () => {
     await page.getByRole('button', { name: 'Edit image', exact: true }).click()
     await page.getByAltText('Reference image', { exact: true }).waitFor()
   }
   await submit('Keep the red logo', 1)
+  assert.equal(await page.locator('[data-image-studio-filmstrip]').count(), 0)
+  assert.equal(
+    await page
+      .locator('aside')
+      .getByRole('button', { name: 'Next image', exact: true })
+      .count(),
+    0
+  )
+  assert.equal(
+    await page
+      .locator('[data-image-studio-actions]')
+      .locator('button,a')
+      .count(),
+    5
+  )
   await edit()
   await submit('Blue sky', 2)
   await edit()
@@ -150,7 +277,7 @@ try {
   await page.reload()
   await mount()
   await page
-    .getByRole('button', { name: 'View saved image: Watercolor', exact: true })
+    .getByRole('button', { name: 'View saved image: 1024 × 1024', exact: true })
     .click()
   await page
     .getByRole('button', { name: 'View image version 3', exact: true })
@@ -192,7 +319,7 @@ try {
   await mount()
   await page
     .getByRole('button', {
-      name: 'View saved image: Legacy portrait',
+      name: 'View saved image: 1056 × 1408',
       exact: true,
     })
     .click()
@@ -278,13 +405,10 @@ try {
       buttons.map((button) => button.getAttribute('aria-label'))
     )
   assert.equal(new Set(removeNames).size, 8)
-  for (const width of [1440, 390]) {
+  for (const width of [1440, 1024, 390, 320]) {
     await page.setViewportSize({ width, height: 1000 })
     for (const dark of [false, true]) {
-      await page.evaluate(
-        (dark) => document.documentElement.classList.toggle('dark', dark),
-        dark
-      )
+      await verifyTheme(dark)
       await page.getByRole('textbox', { name: 'Prompt', exact: true }).focus()
       const layout = await page.evaluate(() => {
         const input = document.querySelector('textarea')
@@ -330,12 +454,12 @@ try {
       )
       assert.ok(layout.versionLabels.every((text) => text.trim() === ''))
       if (process.env.IMAGE_UI_SCREENSHOT_DIRECTORY) {
-        await page.screenshot({
+        await page.locator('[data-image-studio-page]').screenshot({
           path: path.join(
             process.env.IMAGE_UI_SCREENSHOT_DIRECTORY,
             `references-${width}-${dark ? 'dark' : 'light'}.png`
           ),
-          fullPage: true,
+          animations: 'disabled',
         })
       }
     }
@@ -348,9 +472,360 @@ try {
     await page.getByAltText('Reference image', { exact: true }).count(),
     7
   )
+  // Independent album cursors and five aligned actions in the actual history UI.
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page
+    .getByRole('button', { name: /^Remove (reference|editing base) image/ })
+    .evaluateAll((buttons) => buttons.forEach((button) => button.click()))
+  const sideAlbum = page.locator('aside [data-image-album-preview]').last()
+  const mainBefore = await page
+    .getByAltText('Generated image', { exact: true })
+    .getAttribute('src')
+  await sideAlbum
+    .getByRole('button', { name: 'Next image', exact: true })
+    .click()
+  const sideBefore = await sideAlbum.locator('img').getAttribute('src')
+  assert.equal(
+    await page
+      .getByAltText('Generated image', { exact: true })
+      .getAttribute('src'),
+    mainBefore
+  )
+  await page
+    .getByRole('button', { name: 'View all history', exact: true })
+    .click()
+  assert.equal(await page.locator('[data-image-studio-composer]').count(), 0)
+  assert.equal(
+    await page
+      .locator('[data-image-history-list]')
+      .getByText('Legacy portrait', { exact: true })
+      .count(),
+    0
+  )
+  for (const width of [320, 390, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 1000 })
+    for (const dark of [false, true]) {
+      await verifyTheme(dark)
+      const cards = await page
+        .locator('[data-image-history-actions]')
+        .evaluateAll((rows) =>
+          rows.map((row) => {
+            const buttons = [...row.querySelectorAll('button,a')].map(
+              (button) => button.getBoundingClientRect()
+            )
+            return {
+              count: buttons.length,
+              aligned: buttons.every(
+                (box) => Math.abs(box.y - buttons[0].y) < 2
+              ),
+              contained: buttons.every(
+                (box) => box.right <= row.getBoundingClientRect().right + 1
+              ),
+            }
+          })
+        )
+      assert.ok(
+        cards.every(
+          (card) => card.count === 5 && card.aligned && card.contained
+        )
+      )
+      assert.equal(
+        await page.evaluate(() => document.body.scrollWidth > innerWidth),
+        false
+      )
+      if (process.env.IMAGE_UI_SCREENSHOT_DIRECTORY) {
+        await page.locator('[data-image-studio-page]').screenshot({
+          path: path.join(
+            process.env.IMAGE_UI_SCREENSHOT_DIRECTORY,
+            `gallery-${width}-${dark ? 'dark' : 'light'}.png`
+          ),
+          animations: 'disabled',
+        })
+      }
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page
+    .locator('[data-image-history-list] article')
+    .last()
+    .getByRole('button', { name: 'Next image', exact: true })
+    .click()
+  assert.equal(await sideAlbum.locator('img').getAttribute('src'), sideBefore)
+  await sideAlbum.locator('button').first().click()
+  assert.equal(await page.locator('[data-image-studio-composer]').count(), 1)
+  await page.getByRole('button', { name: 'New creation', exact: true }).click()
+  await page.getByRole('button', { name: /^Image size:/ }).click()
+  await page.getByRole('button', { name: /Landscape/ }).click()
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await submit('Wide image', 2)
+  assert.equal(await page.locator('[data-image-studio-filmstrip]').count(), 0)
+  for (const width of [320, 390, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 1000 })
+    for (const dark of [false, true]) {
+      await verifyTheme(dark)
+      const bounds = await page.evaluate(() => {
+        const image = document.querySelector('img[alt="Generated image"]')
+        const hero = image.parentElement.getBoundingClientRect()
+        const picture = image.getBoundingClientRect()
+        const actions = document
+          .querySelector('[data-image-studio-actions]')
+          .getBoundingClientRect()
+        const composer = document
+          .querySelector('[data-image-studio-composer]')
+          .getBoundingClientRect()
+        return {
+          fit: getComputedStyle(image).objectFit,
+          size: image.naturalWidth / image.naturalHeight,
+          fills:
+            Math.abs(hero.height - picture.height) < 1 &&
+            Math.abs(hero.width - picture.width) < 1,
+          actionsNearComposer: composer.top - actions.bottom <= 24,
+          overflow: document.body.scrollWidth > innerWidth,
+        }
+      })
+      assert.deepEqual(bounds, {
+        fit: 'contain',
+        size: 1.5,
+        fills: true,
+        actionsNearComposer: true,
+        overflow: false,
+      })
+      if (process.env.IMAGE_UI_SCREENSHOT_DIRECTORY) {
+        await page.locator('[data-image-studio-page]').screenshot({
+          path: path.join(
+            process.env.IMAGE_UI_SCREENSHOT_DIRECTORY,
+            `landscape-${width}-${dark ? 'dark' : 'light'}.png`
+          ),
+          animations: 'disabled',
+        })
+      }
+    }
+  }
+
+  // Recoverable runner: pause before delivery, full draft editing, remaining-only
+  // continuation, and reload interruption. There are no network/model requests.
+  await page.reload()
+  await page.addScriptTag({ url: 'https://image-edit.test/edit.js' })
+  await page.evaluate(() => window.imageEditFixture.mountRecoverable())
+  const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true })
+  await prompt.fill('Original multi-image prompt')
+  await page.getByRole('textbox', { name: 'Quantity', exact: true }).fill('3')
+  await page.locator('input[type=file]').setInputFiles(uploads.slice(0, 2))
+  await page
+    .getByRole('button', { name: 'Generate image', exact: true })
+    .click()
+  await page.waitForFunction(() => window.imageEditFixture.tasks.length === 1)
+  assert.equal(await prompt.inputValue(), '')
+  assert.equal(
+    await page.getByAltText('Reference image', { exact: true }).count(),
+    0
+  )
+  assert.equal(
+    await page.getByAltText('Generated image', { exact: true }).count(),
+    0
+  )
+  await page.getByText('Generating image 1 of 3', { exact: true }).waitFor()
+  await page.evaluate(() =>
+    window.imageEditFixture.completeTask(window.imageEditFixture.tasks[0].id)
+  )
+  await page.waitForFunction(() => window.imageEditFixture.tasks.length === 2)
+  await page.evaluate(() => window.imageEditFixture.holdCancellation())
+  await page.getByRole('button', { name: 'Pause batch', exact: true }).click()
+  await page.getByText('Paused', { exact: true }).waitFor()
+  await page.waitForFunction(
+    () =>
+      document.querySelector('textarea')?.value ===
+      'Original multi-image prompt'
+  )
+  assert.equal(await prompt.inputValue(), 'Original multi-image prompt')
+  assert.equal(
+    await page.getByAltText('Reference image', { exact: true }).count(),
+    2
+  )
+  assert.equal(
+    await page.getByRole('button', { name: 'End batch', exact: true }).count(),
+    0
+  )
+  await page.getByText('Generated 1 of 3 images.', { exact: true }).waitFor()
+  const continueButton = page.getByRole('button', {
+    name: 'Continue',
+    exact: true,
+  })
+  assert.equal(await continueButton.getAttribute('aria-disabled'), 'true')
+  assert.equal(await prompt.isEditable(), true)
+  assert.equal(
+    await page
+      .getByRole('textbox', { name: 'Quantity', exact: true })
+      .isEditable(),
+    true
+  )
+  // The click is intentionally delivered despite aria-disabled: the handler
+  // must also refuse it, and no model request may be queued for later.
+  await continueButton.dispatchEvent('click')
+  assert.equal(
+    await page.evaluate(() => window.imageEditFixture.tasks.length),
+    2
+  )
+  await page.evaluate(() => window.imageEditFixture.finishCancellation())
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('button[aria-label="Continue"]')
+        ?.getAttribute('aria-disabled') !== 'true'
+  )
+  assert.equal(
+    await page.evaluate(() => window.imageEditFixture.tasks.length),
+    2
+  )
+  // Unchanged Continue requests only the two remaining images.
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.waitForFunction(() => window.imageEditFixture.tasks.length === 3)
+  await page.evaluate(() =>
+    window.imageEditFixture.completeTask(window.imageEditFixture.tasks[2].id)
+  )
+  await page.waitForFunction(() => window.imageEditFixture.tasks.length === 4)
+  await page.getByRole('button', { name: 'Pause batch', exact: true }).click()
+  await page.getByText('Paused', { exact: true }).waitFor()
+  // All editable settings, including references and count, replace the remainder.
+  await prompt.fill('Revised portrait')
+  await page.getByRole('textbox', { name: 'Quantity', exact: true }).fill('1')
+  await page
+    .getByRole('button', { name: 'Remove reference image 1', exact: true })
+    .click()
+  await page
+    .getByRole('button', { name: 'Image size: 1:1', exact: true })
+    .click()
+  await page.getByRole('button', { name: /Portrait/ }).click()
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.waitForFunction(() => window.imageEditFixture.tasks.length === 5)
+  await page.getByText('Generating image', { exact: true }).waitFor()
+  const revised = await page.evaluate(() =>
+    window.imageEditFixture.tasks.at(-1)
+  )
+  assert.equal(revised.prompt, 'Revised portrait')
+  assert.equal(revised.aspect, 'portrait')
+  assert.equal(revised.references, 1)
+  await page.evaluate(() =>
+    window.imageEditFixture.completeTask(window.imageEditFixture.tasks[4].id)
+  )
+  await page.getByAltText('Generated image', { exact: true }).waitFor()
+  assert.equal(
+    await page.evaluate(() => window.imageEditFixture.tasks.length),
+    5
+  )
+  assert.equal(
+    await page.locator('aside [data-image-album-preview]').count(),
+    1
+  )
+  assert.equal(
+    await page.getByRole('button', { name: /^View image version / }).count(),
+    3
+  )
+
+  for (const width of [320, 390, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 1000 })
+    for (const dark of [false, true]) {
+      await verifyTheme(dark)
+      const layout = await page.evaluate(() => {
+        const rect = (selector) =>
+          document.querySelector(selector).getBoundingClientRect()
+        const hero = rect('[data-image-studio-hero]')
+        const picture = rect('img[alt="Generated image"]')
+        const actions = rect('[data-image-studio-actions]')
+        const filmstrip = rect('[data-image-studio-filmstrip]')
+        const composer = rect('[data-image-studio-composer]')
+        const field = rect('[data-image-studio-prompt-field]')
+        const counter = rect('[data-image-studio-counter]')
+        return {
+          overflow: document.body.scrollWidth > innerWidth,
+          fills:
+            Math.abs(hero.width - picture.width) < 1 &&
+            Math.abs(hero.height - picture.height) < 1,
+          noOverlap:
+            picture.bottom <= actions.top &&
+            actions.bottom <= filmstrip.top &&
+            filmstrip.bottom <= composer.top,
+          counterInside:
+            counter.right <= field.right &&
+            counter.bottom <= field.bottom &&
+            counter.top >= field.top,
+        }
+      })
+      assert.deepEqual(layout, {
+        overflow: false,
+        fills: true,
+        noOverlap: true,
+        counterInside: true,
+      })
+      if (process.env.IMAGE_UI_SCREENSHOT_DIRECTORY) {
+        await page.locator('[data-image-studio-page]').screenshot({
+          path: path.join(
+            process.env.IMAGE_UI_SCREENSHOT_DIRECTORY,
+            `portrait-${width}-${dark ? 'dark' : 'light'}.png`
+          ),
+          animations: 'disabled',
+        })
+      }
+    }
+  }
+  // A selected editing base and extra reference both survive an unexpected exit.
+  await page.getByRole('button', { name: 'Edit image', exact: true }).click()
+  await page.getByAltText('Reference image', { exact: true }).waitFor()
+  await page.locator('input[type=file]').setInputFiles([uploads[2]])
+  await prompt.fill('Reload retained base')
+  await page
+    .getByRole('button', { name: 'Generate image', exact: true })
+    .click()
+  await page.waitForFunction(() => window.imageEditFixture.tasks.length === 6)
+  await page.reload()
+  await page.addScriptTag({ url: 'https://image-edit.test/edit.js' })
+  await page.evaluate(() => window.imageEditFixture.mountRecoverable())
+  await page
+    .getByText('Previous image generation was interrupted', { exact: true })
+    .waitFor()
+  await page.getByText('Resume to continue', { exact: true }).waitFor()
+  assert.equal(await prompt.inputValue(), 'Reload retained base')
+  assert.equal(
+    await page.getByAltText('Reference image', { exact: true }).count(),
+    2
+  )
+  assert.equal(
+    await page
+      .getByRole('button', { name: 'Remove editing base image', exact: true })
+      .count(),
+    1
+  )
+  assert.equal(
+    await page.evaluate(() => window.imageEditFixture.tasks.length),
+    0
+  )
+  // Removing every reference while paused must survive real IndexedDB loading
+  // and resume as a text-only task instead of rejecting the empty array.
+  await page
+    .getByRole('button', { name: 'Remove editing base image', exact: true })
+    .click()
+  await page
+    .getByRole('button', { name: 'Remove reference image 1', exact: true })
+    .click()
+  await prompt.fill('Text-only after removing all references')
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.waitForFunction(() => window.imageEditFixture.tasks.length === 1)
+  assert.equal(
+    await page.evaluate(() => window.imageEditFixture.tasks[0].references),
+    0
+  )
+  assert.equal(
+    await page.evaluate(() => window.imageEditFixture.tasks[0].context),
+    undefined
+  )
+  await page.evaluate(() =>
+    window.imageEditFixture.completeTask(window.imageEditFixture.tasks[0].id)
+  )
+  await page.getByAltText('Generated image', { exact: true }).waitFor()
   assert.deepEqual(errors, [])
   console.log(
-    'PASS: edit ancestry, ordered multi-reference upload, selective removal, prompt action, borderless focus and mobile/desktop themes; model requests=0'
+    'PASS: edit ancestry, 8 references, pause/continue/full draft edits, reload interruption, independent albums, single-image layout and 320/390/1024/1440 dark/light geometry; model requests=0'
   )
 } catch (error) {
   if (page) {

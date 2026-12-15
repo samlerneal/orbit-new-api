@@ -2,16 +2,20 @@ import {
   imageAspectMetadata,
   MAX_IMAGE_BATCH_COUNT,
   type ImageAspect,
+  type ImageBatchDraft,
 } from '../types'
 import { isImageLineage, type ImageLineage } from './image-edit-context'
 import {
   referenceImageFiles,
+  normalizeImageReferences,
   validReferenceFiles,
   type ImageReferences,
 } from './image-references'
 
 export type ImageBatchCheckpoint = {
   version: 1
+  protocol?: 2
+  model?: 'gpt-image-2'
   ownerId: number
   device: string
   prompt: string
@@ -23,6 +27,9 @@ export type ImageBatchCheckpoint = {
   reference?: ImageReferences
   ended?: boolean
   lineage?: ImageLineage
+  pauseReason?: 'paused' | 'interrupted'
+  draft?: ImageBatchDraft
+  draftChanged?: boolean
 }
 
 export type ImageTaskReceipt = {
@@ -37,10 +44,40 @@ export function markImageBatchEnded(ownerId: number): void {
   localStorage.setItem(`orbit-image-batch-ended:${ownerId}`, '1')
 }
 
+export function markImageBatchPaused(
+  ownerId: number,
+  reason: 'paused' | 'interrupted'
+): void {
+  localStorage.setItem(`orbit-image-batch-pause:${ownerId}`, reason)
+}
+
+export function clearImageBatchPause(ownerId: number): void {
+  localStorage.removeItem(`orbit-image-batch-pause:${ownerId}`)
+}
+
 const devicePattern =
   /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const taskPattern =
   /^[0-9]{13}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+
+function validDraft(draft: ImageBatchDraft): boolean {
+  return (
+    draft.model === 'gpt-image-2' &&
+    typeof draft.prompt === 'string' &&
+    [...draft.prompt].length <= 100_000 &&
+    Object.hasOwn(imageAspectMetadata, draft.aspect) &&
+    Number.isSafeInteger(draft.total) &&
+    draft.total >= 0 &&
+    (draft.quantity === undefined ||
+      (typeof draft.quantity === 'string' && draft.quantity.length <= 32)) &&
+    (draft.reference === undefined ||
+      validReferenceFiles(referenceImageFiles(draft.reference))) &&
+    (draft.source === undefined ||
+      (isImageLineage(draft.source) &&
+        typeof draft.source.parentId === 'string' &&
+        referenceImageFiles(draft.reference).length > 0))
+  )
+}
 
 // References and prompts are retained only in this browser, never in server job
 // metadata. A write must commit before any potentially paid request is sent.
@@ -80,10 +117,27 @@ export async function loadImageBatch(
       const transaction = database.transaction('batches', 'readonly')
       const request = transaction.objectStore('batches').get(ownerId)
       transaction.oncomplete = () => {
-        const record = request.result as ImageBatchCheckpoint | undefined
+        const stored = request.result as ImageBatchCheckpoint | undefined
+        const record = stored
+          ? {
+              ...stored,
+              reference: normalizeImageReferences(stored.reference),
+              draft: stored.draft
+                ? {
+                    ...stored.draft,
+                    reference: normalizeImageReferences(stored.draft.reference),
+                  }
+                : undefined,
+            }
+          : undefined
         if (
           record &&
           (record.version !== 1 ||
+            (record.protocol !== undefined && record.protocol !== 2) ||
+            (record.model !== undefined && record.model !== 'gpt-image-2') ||
+            (record.pauseReason !== undefined &&
+              !['paused', 'interrupted'].includes(record.pauseReason)) ||
+            (record.draft !== undefined && !validDraft(record.draft)) ||
             (record.lineage !== undefined && !isImageLineage(record.lineage)) ||
             (record.lineage !== undefined &&
               (record.lineage.context.at(-1)?.prompt !== record.prompt ||
@@ -109,6 +163,10 @@ export async function loadImageBatch(
           reject(new Error('Invalid browser image task'))
           return
         }
+        const pause = localStorage.getItem(`orbit-image-batch-pause:${ownerId}`)
+        if (record && (pause === 'paused' || pause === 'interrupted')) {
+          record.pauseReason = pause
+        }
         resolve(
           record && localStorage.getItem(`orbit-image-batch-ended:${ownerId}`)
             ? { ...record, ended: true }
@@ -132,13 +190,26 @@ export async function saveImageBatch(
     await new Promise<void>((resolve, reject) => {
       const transaction = database.transaction('batches', 'readwrite')
       const store = transaction.objectStore('batches')
-      if (record) store.put(record)
-      else store.delete(ownerId)
+      if (record) {
+        store.put({
+          ...record,
+          reference: normalizeImageReferences(record.reference),
+          draft: record.draft
+            ? {
+                ...record.draft,
+                reference: normalizeImageReferences(record.draft.reference),
+              }
+            : undefined,
+        })
+      } else store.delete(ownerId)
       transaction.oncomplete = () => resolve()
       transaction.onerror = () => reject(transaction.error)
       transaction.onabort = () => reject(transaction.error)
     })
-    if (!record) localStorage.removeItem(`orbit-image-batch-ended:${ownerId}`)
+    if (!record) {
+      localStorage.removeItem(`orbit-image-batch-ended:${ownerId}`)
+      clearImageBatchPause(ownerId)
+    }
   } finally {
     database.close()
   }

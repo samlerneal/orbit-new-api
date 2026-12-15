@@ -1,22 +1,27 @@
 import type { ImageGenerationSuccessHandler } from '../hooks/use-image-generation'
 import {
   acknowledgeImageTask,
+  acknowledgeLegacyImageTask,
+  legacyImageTaskStatus,
+  cancelImageTask,
   receiveImageTask,
+  renewImageTaskLease,
   submitImageTask,
-  ImageTaskError,
+  type ImageTaskStatus,
 } from '../task-api'
 import {
   imageAspectMetadata,
   MAX_IMAGE_BATCH_COUNT,
   type GeneratedImage,
   type ImageAspect,
+  type ImageBatchDraft,
   type ImageGenerationState,
 } from '../types'
 import {
+  clearImageBatchPause,
   imageBrowserDevice,
-  imageTaskReceipts,
   loadImageBatch,
-  markImageBatchEnded,
+  markImageBatchPaused,
   saveImageBatch,
   type ImageBatchCheckpoint,
 } from './image-batch-storage'
@@ -30,15 +35,21 @@ import {
   decodePngDimensions,
   revokeImageObjectUrl,
 } from './image-generation'
-import { loadImageHistory } from './image-history'
-import { referenceImageFiles, type ImageReferences } from './image-references'
+import {
+  loadImageHistory,
+  saveImageHistoryItem,
+  settleImageHistoryDelivery,
+} from './image-history'
+import {
+  normalizeImageReferences,
+  referenceImageFiles,
+  type ImageReferences,
+} from './image-references'
 
 export type ImageBatchScope = {
   ownerId: number | null
   fundingRevision: string
 }
-const pausedMessage =
-  'Batch paused. The started image will finish; remaining images require Continue.'
 const initial: ImageGenerationState = {
   status: 'idle',
   imageUrl: null,
@@ -46,25 +57,55 @@ const initial: ImageGenerationState = {
   images: [],
   total: 0,
 }
+const storageError =
+  'Browser task storage is unavailable. No image request was sent.'
+const uncertainError =
+  'Image task status could not be confirmed. No new image was requested.'
 
 export const imageBatchDependencies = {
   load: loadImageBatch,
   save: saveImageBatch,
-  markEnded: markImageBatchEnded,
+  markPaused: markImageBatchPaused,
+  clearPause: clearImageBatchPause,
   history: loadImageHistory,
+  stage: saveImageHistoryItem,
+  settleHistory: settleImageHistoryDelivery,
   device: imageBrowserDevice,
   submit: submitImageTask,
   receive: receiveImageTask,
   acknowledge: acknowledgeImageTask,
-  receipts: imageTaskReceipts,
+  cancel: cancelImageTask,
+  legacyStatus: legacyImageTaskStatus,
+  legacyReceive: (id: string, device: string, signal: AbortSignal) =>
+    receiveImageTask(id, device, signal, 0),
+  legacyAcknowledge: acknowledgeLegacyImageTask,
   visible: () => document.visibilityState === 'visible',
   newTaskId: () => `${Date.now()}-${crypto.randomUUID()}`,
-  lock: async <T>(ownerId: number, work: () => Promise<T>) => {
-    if (!navigator.locks) {
-      throw new Error(
-        'Browser task storage is unavailable. No image request was sent.'
-      )
+  lease: (
+    id: string,
+    device: string,
+    signal: AbortSignal,
+    onLost: () => void
+  ) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let stopped = false
+    const renew = async () => {
+      if (signal.aborted || stopped) return
+      try {
+        await renewImageTaskLease(id, device, signal)
+        if (!signal.aborted && !stopped) timer = setTimeout(renew, 10_000)
+      } catch {
+        if (!signal.aborted && !stopped) onLost()
+      }
     }
+    timer = setTimeout(renew, 10_000)
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  },
+  lock: async <T>(ownerId: number, work: () => Promise<T>) => {
+    if (!navigator.locks) throw new Error(storageError)
     return navigator.locks.request(
       `orbit-image-batch:${ownerId}`,
       { ifAvailable: true },
@@ -76,8 +117,26 @@ export const imageBatchDependencies = {
   },
 }
 
-/** Server tasks outlive a browser connection; this controller never automatically
- * submits on restore, on visibility restoration, or after an uncertain POST. */
+function batchDraft(record: ImageBatchCheckpoint): ImageBatchDraft {
+  return (
+    record.draft ?? {
+      model: record.model ?? 'gpt-image-2',
+      prompt: record.prompt,
+      aspect: record.aspect,
+      total: record.total,
+      reference: record.reference,
+      source: record.lineage?.parentId
+        ? {
+            ...record.lineage,
+            parentId: record.lineage.parentId,
+            context: record.lineage.context.slice(0, -1),
+          }
+        : undefined,
+    }
+  )
+}
+
+/** Drafts survive interruption; undelivered attempts never resume implicitly. */
 export function createRecoverableImageBatch(
   getScope: () => ImageBatchScope,
   publish: (state: ImageGenerationState) => void,
@@ -87,11 +146,20 @@ export function createRecoverableImageBatch(
   let checkpoint: ImageBatchCheckpoint | null = null
   let images: GeneratedImage[] = []
   let controller: AbortController | null = null
+  let cancellation: Promise<ImageTaskStatus> | null = null
   let state = initial
   let currentSuccess = success
   let disposed = false
   let recoverAfterStop = false
-  let endAfterStop = false
+  let restored = false
+  let saveQueue = Promise.resolve()
+  const save = (record: ImageBatchCheckpoint | null, owner: number) => {
+    const next = saveQueue
+      .catch(() => undefined)
+      .then(() => dependencies.save(record, owner))
+    saveQueue = next
+    return next
+  }
   const update = (next: ImageGenerationState) => {
     state = { ...next, ownerId: checkpoint?.ownerId ?? getScope().ownerId }
     if (!disposed) publish(state)
@@ -105,36 +173,23 @@ export function createRecoverableImageBatch(
     controller === run &&
     !run.signal.aborted &&
     getScope().ownerId === owner
-  const paused = (message = pausedMessage) =>
+  const paused = (error = '') =>
     update({
       status: 'paused',
       imageUrl: null,
-      error: message,
+      error,
       images,
       total: checkpoint?.total ?? 0,
+      draft: checkpoint ? batchDraft(checkpoint) : undefined,
+      pauseReason: checkpoint?.pauseReason ?? 'paused',
+      restored,
+      completed: checkpoint?.completedIds.length ?? 0,
+      settling: controller !== null,
     })
 
-  const flushReceipts = async (owner: number, run: AbortController) => {
-    const receipts = await dependencies.receipts(owner)
-    for (const receipt of receipts.slice(0, 16)) {
-      if (!active(run, owner)) return
-      try {
-        await dependencies.acknowledge(receipt.id, receipt.device, run.signal)
-        if (!active(run, owner)) return
-        await dependencies.receipts(owner, undefined, receipt.id)
-      } catch {
-        // Remains durable for a later foreground attempt; expiry is the fallback.
-        return
-      }
-    }
-  }
-
-  const hydrate = async (
-    record: ImageBatchCheckpoint,
-    run: AbortController
-  ) => {
+  const hydrate = async (record: ImageBatchCheckpoint) => {
     const history = await dependencies.history(record.ownerId)
-    if (!active(run, record.ownerId)) return
+    if (getScope().ownerId !== record.ownerId || disposed) return
     clearImages()
     images = record.completedIds.flatMap((id) => {
       const item = history.find((item) => item.generationId === id)
@@ -142,143 +197,214 @@ export function createRecoverableImageBatch(
     })
   }
 
+  const completeDelivery = async (record: ImageBatchCheckpoint, id: string) => {
+    cancellation = null
+    await dependencies.settleHistory(record.ownerId, id, true)
+    const history = await dependencies.history(record.ownerId)
+    const item = history.find((item) => item.generationId === id)
+    if (!item) throw new Error(storageError)
+    const latest =
+      checkpoint?.pendingId === id && checkpoint.ownerId === record.ownerId
+        ? checkpoint
+        : record
+    const next = {
+      ...latest,
+      completedIds: [...new Set([...latest.completedIds, id])],
+      pendingId: undefined,
+    }
+    cancellation = null
+    checkpoint = next
+    await save(next, record.ownerId)
+    if (getScope().ownerId !== record.ownerId || disposed) return
+    const image = { ...item, imageUrl: URL.createObjectURL(item.blob) }
+    const old = images.find((candidate) => candidate.generationId === id)
+    if (old) revokeImageObjectUrl(old.imageUrl)
+    images = [
+      ...images.filter((candidate) => candidate.generationId !== id),
+      image,
+    ]
+    // History already committed; this callback only refreshes the visible gallery.
+    await currentSuccess?.(image, item.prompt)
+  }
+
+  const resolvePending = async () => {
+    const record = checkpoint
+    if (!record?.pendingId) return
+    const id = record.pendingId
+    if (record.protocol !== 2) {
+      const signal = new AbortController().signal
+      const task = await dependencies.legacyStatus(id, record.device, signal)
+      if (task.id !== id) throw new Error(uncertainError)
+      if (task.protocol !== 2) {
+        if (
+          (task.state === 'ready' || task.state === 'uncertain') &&
+          task.has_result
+        ) {
+          const existing = (await dependencies.history(record.ownerId)).find(
+            (item) => item.generationId === id
+          )
+          if (!existing) {
+            const response = await dependencies.legacyReceive(
+              id,
+              record.device,
+              signal
+            )
+            const blob = createImageBlob(response.data?.[0]?.b64_json ?? '')
+            const dimensions = await decodePngDimensions(blob)
+            const expected = imageAspectMetadata[record.aspect]
+            if (
+              dimensions.width !== expected.width ||
+              dimensions.height !== expected.height ||
+              getScope().ownerId !== record.ownerId
+            ) {
+              throw new Error(uncertainError)
+            }
+            await dependencies.stage({
+              ...dimensions,
+              lineage: record.lineage,
+              aspect: record.aspect,
+              blob,
+              generationId: id,
+              id: `image-${id}`,
+              ownerId: record.ownerId,
+              prompt: record.prompt,
+              model: 'gpt-image-2',
+              size: expected.size,
+              createdAt: Date.now(),
+            })
+          }
+          await completeDelivery(record, id)
+          // Legacy receipt only removes a copy already charged by the old relay.
+          await dependencies
+            .legacyAcknowledge(id, record.device, signal)
+            .catch(() => undefined)
+        } else if (task.state === 'received') {
+          const existing = (await dependencies.history(record.ownerId)).some(
+            (item) => item.generationId === id
+          )
+          if (existing) await completeDelivery(record, id)
+          else checkpoint = { ...record, pendingId: undefined }
+        } else if (['failed', 'not_started', 'expired'].includes(task.state)) {
+          checkpoint = { ...record, pendingId: undefined }
+        } else throw new Error(uncertainError)
+        checkpoint = { ...(checkpoint ?? record), protocol: 2 }
+        await save(checkpoint, record.ownerId)
+        return
+      }
+      // A protocol-2 server task never takes the legacy image-receive branch.
+      checkpoint = { ...record, protocol: 2 }
+    }
+    const result = await (cancellation ??
+      dependencies.cancel(id, record.device, new AbortController().signal))
+    cancellation = null
+    if (result.id !== id || !['received', 'cancelled'].includes(result.state)) {
+      throw new Error(uncertainError)
+    }
+    if (result.state === 'received') {
+      await completeDelivery(checkpoint ?? record, id)
+    } else {
+      await dependencies.settleHistory(record.ownerId, id, false)
+      checkpoint = { ...(checkpoint ?? record), pendingId: undefined }
+      await save(checkpoint, record.ownerId)
+    }
+  }
+
+  const stopWaiting = (reason: 'paused' | 'interrupted' = 'interrupted') => {
+    if (!checkpoint || state.status !== 'generating') return
+    try {
+      dependencies.markPaused(checkpoint.ownerId, reason)
+    } catch {
+      /* The server lease still expires if local storage fails. */
+    }
+    checkpoint = { ...checkpoint, pauseReason: reason }
+    restored = false
+    controller?.abort()
+    paused()
+    if (checkpoint.pendingId && !cancellation) {
+      cancellation = dependencies.cancel(
+        checkpoint.pendingId,
+        checkpoint.device,
+        new AbortController().signal
+      )
+      void cancellation.catch(() => undefined)
+    }
+    void save(checkpoint, checkpoint.ownerId).catch(() => undefined)
+  }
+
   const collect = async (
     record: ImageBatchCheckpoint,
     run: AbortController
   ) => {
     const id = record.pendingId
-    if (!id) return record
-    // A browser may crash after committing history and before recording the
-    // receipt. Reuse the local committed blob, never regenerate that image.
-    const history = await dependencies.history(record.ownerId)
-    if (!active(run, record.ownerId)) return record
-    const existing = history.find((item) => item.generationId === id)
-    if (existing) {
-      if (!images.some((item) => item.generationId === id)) {
-        images = [
-          ...images,
-          { ...existing, imageUrl: URL.createObjectURL(existing.blob) },
-        ]
+    if (!id) return
+    const stopLease = dependencies.lease(id, record.device, run.signal, () =>
+      stopWaiting()
+    )
+    try {
+      const response = await dependencies.receive(id, record.device, run.signal)
+      if (!active(run, record.ownerId)) return
+      if (
+        typeof response.delivery_token !== 'string' ||
+        !response.delivery_token ||
+        response.delivery_token.length > 256
+      ) {
+        throw new Error(uncertainError)
       }
-      const next = {
-        ...record,
-        completedIds: [...new Set([...record.completedIds, id])],
-        pendingId: undefined,
+      const blob = createImageBlob(response.data?.[0]?.b64_json ?? '')
+      const dimensions = await decodePngDimensions(blob)
+      if (!active(run, record.ownerId)) return
+      const expected = imageAspectMetadata[record.aspect]
+      if (
+        dimensions.width !== expected.width ||
+        dimensions.height !== expected.height
+      ) {
+        throw new Error('Image dimensions did not match the requested size.')
       }
-      await dependencies.receipts(record.ownerId, {
-        id,
-        device: record.device,
+      // Hidden staging protects cancellation races and receipt-response loss.
+      await dependencies.stage({
+        ...dimensions,
+        lineage: record.lineage,
+        aspect: record.aspect,
+        blob,
+        generationId: id,
+        id: `image-${id}`,
+        ownerId: record.ownerId,
+        prompt: record.prompt,
+        model: 'gpt-image-2',
+        size: expected.size,
         createdAt: Date.now(),
+        deliveryPending: true,
       })
-      if (!active(run, record.ownerId)) return record
-      await dependencies.save(next, record.ownerId)
-      if (!active(run, record.ownerId)) return next
-      checkpoint = next
-      await flushReceipts(record.ownerId, run)
-      return next
-    }
-    const response = await dependencies.receive(id, record.device, run.signal)
-    if (!active(run, record.ownerId)) return record
-    const blob = createImageBlob(response.data?.[0]?.b64_json ?? '')
-    const dimensions = await decodePngDimensions(blob)
-    if (!active(run, record.ownerId)) return record
-    const expected = imageAspectMetadata[record.aspect]
-    if (
-      dimensions.width !== expected.width ||
-      dimensions.height !== expected.height
-    ) {
-      throw new Error('Image dimensions did not match the requested size.')
-    }
-    const image: GeneratedImage = {
-      lineage: record.lineage,
-      ...dimensions,
-      aspect: record.aspect,
-      blob,
-      generationId: id,
-      imageUrl: URL.createObjectURL(blob),
-      size: expected.size,
-    }
-    const old = images.find((item) => item.generationId === id)
-    if (old) revokeImageObjectUrl(old.imageUrl)
-    images = [...images.filter((item) => item.generationId !== id), image]
-    update({
-      status: 'generating',
-      aspect: record.aspect,
-      imageUrl: null,
-      error: null,
-      images,
-      total: record.total,
-    })
-    // Receipt is forbidden until the browser's IndexedDB transaction succeeds.
-    const saved = await currentSuccess?.(image, record.prompt)
-    if (!active(run, record.ownerId)) return record
-    if (saved !== true) {
-      throw new Error(
-        'The image is still available on the server because browser history could not be written.'
+      if (!active(run, record.ownerId)) return
+      if (!dependencies.visible()) {
+        stopWaiting()
+        return
+      }
+      const receipt = await dependencies.acknowledge(
+        id,
+        record.device,
+        response.delivery_token,
+        run.signal
       )
+      if (receipt.id !== id || receipt.state !== 'received') {
+        throw new Error(uncertainError)
+      }
+      await completeDelivery(checkpoint ?? record, id)
+    } finally {
+      stopLease()
     }
-    const next = {
-      ...record,
-      completedIds: [...new Set([...record.completedIds, id])],
-      pendingId: undefined,
-    }
-    await dependencies.receipts(record.ownerId, {
-      id,
-      device: record.device,
-      createdAt: Date.now(),
-    })
-    if (!active(run, record.ownerId)) return record
-    await dependencies.save(next, record.ownerId)
-    if (!active(run, record.ownerId)) return next
-    checkpoint = next
-    await flushReceipts(record.ownerId, run)
-    return next
   }
 
-  const runBatch = async (
-    sendRemaining: boolean,
-    run: AbortController,
-    owner: number,
-    explicitResume = false
-  ) => {
-    let record = checkpoint
-    if (!record) return false
-    while (active(run, owner)) {
+  const runBatch = async (run: AbortController, owner: number) => {
+    while (checkpoint && active(run, owner)) {
       if (!dependencies.visible()) {
-        paused()
+        stopWaiting()
         return false
       }
-      update({
-        status: 'generating',
-        aspect: record.aspect,
-        imageUrl: null,
-        error: null,
-        images,
-        total: record.total,
-      })
-      if (record.pendingId) {
-        try {
-          record = await collect(record, run)
-        } catch (error) {
-          const canResolve =
-            error instanceof ImageTaskError &&
-            (error.state === 'not_started' ||
-              error.state === 'failed' ||
-              (record.ended &&
-                (error.state === 'expired' || error.state === 'received')))
-          if (!canResolve || (!explicitResume && !record.ended)) throw error
-          if (!active(run, owner)) return false
-          record = { ...record, pendingId: undefined }
-          await dependencies.save(record, owner)
-          if (!active(run, owner)) return false
-          checkpoint = record
-        }
-        explicitResume = false
-        if (!active(run, owner)) return false
-      }
-      if (record.ended || record.completedIds.length >= record.total) {
+      const record = checkpoint
+      if (record.completedIds.length >= record.total) {
         const last = images.at(-1)
-        await dependencies.save(null, owner)
+        await save(null, owner)
         if (!active(run, owner)) return false
         checkpoint = null
         update(
@@ -295,22 +421,26 @@ export function createRecoverableImageBatch(
         )
         return true
       }
-      if (!sendRemaining || !dependencies.visible()) {
-        paused()
-        return false
-      }
       if (record.fundingRevision !== getScope().fundingRevision) {
         throw new Error(
           'Billing settings changed. No further image request was sent.'
         )
       }
+      update({
+        status: 'generating',
+        aspect: record.aspect,
+        imageUrl: null,
+        error: null,
+        images,
+        total: record.total,
+        completed: record.completedIds.length,
+      })
       const pendingId = dependencies.newTaskId()
-      record = { ...record, pendingId }
-      await dependencies.save(record, owner)
+      checkpoint = { ...record, pendingId, pauseReason: undefined }
+      await save(checkpoint, owner)
       if (!active(run, owner)) return false
-      checkpoint = record
       if (!dependencies.visible()) {
-        paused()
+        stopWaiting()
         return false
       }
       await dependencies.submit(
@@ -325,8 +455,13 @@ export function createRecoverableImageBatch(
           ? record.lineage.context.slice(0, -1)
           : undefined
       )
-      // The next iteration only receives this task. A lost acknowledgement
-      // leaves pendingId intact; neither restore nor Continue resubmits it.
+      if (!active(run, owner)) return false
+      await collect(checkpoint, run)
+      if (!active(run, owner)) return false
+      if (!dependencies.visible()) {
+        stopWaiting()
+        return false
+      }
     }
     return false
   }
@@ -340,43 +475,44 @@ export function createRecoverableImageBatch(
     }
     const run = new AbortController()
     controller = run
+    if (state.status === 'paused') update({ ...state, settling: true })
     try {
       return await dependencies.lock(owner, async () => {
         if (!active(run, owner)) return false
-        await flushReceipts(owner, run)
-        if (!active(run, owner)) return false
-        return work(run, owner)
+        try {
+          return await work(run, owner)
+        } finally {
+          // A history write may have outlived abort; settle it before releasing the lock.
+          if (checkpoint?.pendingId && getScope().ownerId === owner) {
+            try {
+              await resolvePending()
+            } catch {
+              cancellation = null
+            }
+          }
+          if (checkpoint && (run.signal.aborted || state.status === 'paused')) {
+            paused(state.error ?? '')
+          }
+        }
       })
     } catch (error) {
       if (active(run, owner)) {
         const allowed = new Set([
           imageContextError,
-          'Browser task storage is unavailable. No image request was sent.',
+          storageError,
           'An image batch is active in another tab.',
-          'The image is still available on the server because browser history could not be written.',
           'Billing settings changed. No further image request was sent.',
           'Image dimensions did not match the requested size.',
         ])
-        let message =
-          'Image task status could not be confirmed. No new image was requested.'
-        if (error instanceof ImageTaskError) {
-          if (error.state === 'not_started') {
-            message =
-              'This image was not started. Continue will submit it; no generation fee was charged.'
-          }
-          if (error.state === 'failed') {
-            message =
-              'This image failed. Continue will make a new generation attempt.'
-          }
-          if (error.state === 'expired') {
-            message =
-              'The private image copy has expired. End this batch to start a new one.'
-          }
-        } else if (error instanceof Error && allowed.has(error.message)) {
-          message = error.message
-        }
-        if (checkpoint) paused(message)
-        else {
+        const message =
+          error instanceof Error && allowed.has(error.message)
+            ? error.message
+            : uncertainError
+        if (checkpoint) {
+          checkpoint = { ...checkpoint, pauseReason: 'interrupted' }
+          await save(checkpoint, owner).catch(() => undefined)
+          paused(message)
+        } else {
           update({
             status: 'error',
             imageUrl: null,
@@ -389,11 +525,8 @@ export function createRecoverableImageBatch(
       return false
     } finally {
       if (controller === run) controller = null
-      if (endAfterStop && dependencies.visible() && !disposed) {
-        endAfterStop = false
-        recoverAfterStop = false
-        void endBatch()
-      } else if (recoverAfterStop && dependencies.visible() && !disposed) {
+      if (state.status === 'paused') paused(state.error)
+      if (recoverAfterStop && dependencies.visible() && !disposed) {
         recoverAfterStop = false
         void recover()
       }
@@ -406,48 +539,73 @@ export function createRecoverableImageBatch(
       return Promise.resolve(false)
     }
     return perform(async (run, owner) => {
+      await saveQueue
       const record = await dependencies.load(owner)
       if (!active(run, owner) || !record) return false
-      checkpoint = record
-      await hydrate(record, run)
-      if (!active(run, owner)) return false
+      checkpoint = {
+        ...record,
+        pauseReason: record.pauseReason ?? 'interrupted',
+      }
+      restored = true
       paused()
-      return runBatch(false, run, owner)
+      await resolvePending()
+      if (!active(run, owner) || !checkpoint) return false
+      await hydrate(checkpoint)
+      paused()
+      return false
     })
   }
 
-  const stopWaiting = () => {
-    if (!controller) return
-    controller.abort()
-    // Keep the local lock until the in-flight storage transaction settles.
-    if (checkpoint) paused()
-  }
-
-  const endBatch = () => {
-    const owner = getScope().ownerId
-    if (owner === null) return Promise.resolve(false)
-    try {
-      dependencies.markEnded(owner)
-    } catch {
-      stopWaiting()
-      paused('Browser task storage is unavailable. No image request was sent.')
-      return Promise.resolve(false)
-    }
-    if (controller) {
-      endAfterStop = true
-      stopWaiting()
-      return Promise.resolve(false)
-    }
-    return perform(async (run, owner) => {
-      const record = await dependencies.load(owner)
-      if (!active(run, owner) || !record) return false
-      checkpoint = { ...record, ended: true }
-      await dependencies.save(checkpoint, owner)
+  const generate = (
+    prompt: string,
+    aspect: ImageAspect,
+    reference?: ImageReferences,
+    total = 1,
+    source?: ImageEditSource
+  ) =>
+    perform(async (run, owner) => {
+      if (
+        !Number.isInteger(total) ||
+        total < 1 ||
+        total > MAX_IMAGE_BATCH_COUNT
+      ) {
+        return false
+      }
+      await saveQueue
+      const previous = await dependencies.load(owner)
       if (!active(run, owner)) return false
-      await hydrate(checkpoint, run)
-      return runBatch(false, run, owner)
+      checkpoint = previous
+      await resolvePending()
+      if (!active(run, owner)) return false
+      if (source && !referenceImageFiles(reference).length) {
+        throw new Error(imageContextError)
+      }
+      const lineage = createImageLineage(
+        prompt,
+        aspect,
+        previous?.lineage?.seriesId ?? crypto.randomUUID(),
+        source
+      )
+      clearImages()
+      checkpoint = {
+        lineage,
+        version: 1,
+        protocol: 2,
+        model: 'gpt-image-2',
+        ownerId: owner,
+        device: dependencies.device(),
+        prompt,
+        aspect,
+        total,
+        completedIds: [],
+        fundingRevision: getScope().fundingRevision,
+        reference: normalizeImageReferences(reference),
+      }
+      restored = false
+      dependencies.clearPause(owner)
+      await save(checkpoint, owner)
+      return runBatch(run, owner)
     })
-  }
 
   return {
     activate: () => {
@@ -457,64 +615,76 @@ export function createRecoverableImageBatch(
     setSuccessHandler: (handler: ImageGenerationSuccessHandler | undefined) => {
       currentSuccess = handler
     },
-    generate: (
-      prompt: string,
-      aspect: ImageAspect,
-      reference?: ImageReferences,
-      total = 1,
-      source?: ImageEditSource
-    ) =>
-      perform(async (run, owner) => {
-        if (
-          !Number.isInteger(total) ||
-          total < 1 ||
-          total > MAX_IMAGE_BATCH_COUNT
-        ) {
-          return false
-        }
-        const previous = await dependencies.load(owner)
-        if (!active(run, owner)) return false
-        if (previous) {
-          checkpoint = previous
-          await hydrate(previous, run)
-          paused()
-          return false
-        }
-        if (source && !referenceImageFiles(reference).length) {
-          throw new Error(imageContextError)
-        }
-        const lineage = createImageLineage(
-          prompt,
-          aspect,
-          crypto.randomUUID(),
-          source
-        )
-        clearImages()
-        checkpoint = {
-          lineage,
-          version: 1,
-          ownerId: owner,
-          device: dependencies.device(),
-          prompt,
-          aspect,
-          total,
-          completedIds: [],
-          fundingRevision: getScope().fundingRevision,
-          reference,
-        }
-        await dependencies.save(checkpoint, owner)
-        return runBatch(true, run, owner)
-      }),
+    generate,
     recover,
     resume: () =>
       perform(async (run, owner) => {
+        await saveQueue
         const record = await dependencies.load(owner)
         if (!active(run, owner) || !record) return false
         checkpoint = record
-        await hydrate(record, run)
-        return runBatch(true, run, owner, true)
+        await resolvePending()
+        if (!active(run, owner) || !checkpoint) return false
+        if (checkpoint.draftChanged && checkpoint.draft) {
+          const draft = checkpoint.draft
+          if (
+            !draft.prompt.trim() ||
+            [...draft.prompt.trim()].length > 4000 ||
+            !Number.isInteger(draft.total) ||
+            draft.total < 1 ||
+            draft.total > MAX_IMAGE_BATCH_COUNT ||
+            draft.model !== 'gpt-image-2'
+          ) {
+            paused()
+            return false
+          }
+          const lineage = createImageLineage(
+            draft.prompt,
+            draft.aspect,
+            checkpoint.lineage?.seriesId ?? crypto.randomUUID(),
+            draft.source
+          )
+          checkpoint = {
+            ...checkpoint,
+            prompt: draft.prompt,
+            aspect: draft.aspect,
+            total: draft.total,
+            reference: normalizeImageReferences(draft.reference),
+            lineage,
+            completedIds: [],
+            draft: undefined,
+            draftChanged: false,
+            fundingRevision: getScope().fundingRevision,
+          }
+        }
+        checkpoint = { ...checkpoint, protocol: 2, pauseReason: undefined }
+        restored = false
+        dependencies.clearPause(owner)
+        await save(checkpoint, owner)
+        await hydrate(checkpoint)
+        return runBatch(run, owner)
       }),
-    endBatch,
+    updateDraft: (draft: ImageBatchDraft) => {
+      if (!checkpoint || state.status !== 'paused') return Promise.resolve()
+      checkpoint = {
+        ...checkpoint,
+        draft: {
+          ...draft,
+          reference: normalizeImageReferences(draft.reference),
+        },
+        draftChanged: true,
+      }
+      return save(checkpoint, checkpoint.ownerId).catch(() => {
+        // Preserve the edited in-memory draft. The failed queue blocks resume
+        // before it can read an older checkpoint or submit a paid request.
+        paused(storageError)
+      })
+    },
+    pause: () => stopWaiting('paused'),
+    endBatch: () => {
+      stopWaiting('paused')
+      return Promise.resolve(false)
+    },
     stopWaiting,
     invalidateCurrentImage: () => {
       stopWaiting()
@@ -529,6 +699,7 @@ export function createRecoverableImageBatch(
       update({ ...state, images })
     },
     dispose: () => {
+      stopWaiting()
       disposed = true
       controller?.abort()
       clearImages()

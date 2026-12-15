@@ -274,6 +274,8 @@ func migrateDB() error {
 		&Channel{},
 		&Token{},
 		&ImageStudioKey{},
+		&ImageTaskBilling{},
+		&ImageTaskLogReceipt{},
 		&User{},
 		&UserSession{},
 		&AuthFlow{},
@@ -355,6 +357,8 @@ func migrateDBFast() error {
 		{&Channel{}, "Channel"},
 		{&Token{}, "Token"},
 		{&ImageStudioKey{}, "ImageStudioKey"},
+		{&ImageTaskBilling{}, "ImageTaskBilling"},
+		{&ImageTaskLogReceipt{}, "ImageTaskLogReceipt"},
 		{&User{}, "User"},
 		{&UserSession{}, "UserSession"},
 		{&AuthFlow{}, "AuthFlow"},
@@ -448,7 +452,7 @@ func migrateLOGDB() error {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return migrateClickHouseLogDB()
 	}
-	return LOG_DB.AutoMigrate(&Log{})
+	return LOG_DB.AutoMigrate(&Log{}, &ImageTaskLogReceipt{})
 }
 
 func migrateClickHouseLogDB() error {

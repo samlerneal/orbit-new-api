@@ -253,6 +253,147 @@ test('cancelling during authentication renewal prevents the image from being sen
   assert.equal(imageRequests, 0)
 })
 
+test('empty reference arrays submit text-to-image JSON rather than an image edit', async () => {
+  const { submitImageTask } = await import('../task-api')
+  const calls: InternalAxiosRequestConfig[] = []
+  api.defaults.adapter = async (config) => {
+    calls.push(config)
+    return { config, status: 200, statusText: 'OK', headers: {}, data: {} }
+  }
+  await submitImageTask(
+    'empty-reference-task',
+    'fixture-browser',
+    'Revised text-only prompt',
+    'portrait',
+    '0',
+    new AbortController().signal,
+    [],
+    [
+      {
+        prompt: 'Stale context must not accompany text-only generation',
+        aspect: 'square',
+      },
+    ]
+  )
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]?.url, '/pg/image-tasks/generations')
+  assert.equal(calls[0]?.headers['X-Image-Studio-Protocol'], '2')
+  assert.deepEqual(JSON.parse(calls[0]?.data), {
+    prompt: 'Revised text-only prompt',
+    aspect: 'portrait',
+  })
+})
+
+test('task protocol carries delivery proof only on receipt and never renews through GET', async () => {
+  const {
+    acknowledgeImageTask,
+    cancelImageTask,
+    receiveImageTask,
+    renewImageTaskLease,
+    submitImageTask,
+  } = await import('../task-api')
+  const calls: InternalAxiosRequestConfig[] = []
+  api.defaults.adapter = async (config) => {
+    calls.push(config)
+    let data: unknown = {
+      id: 'task',
+      state: 'ready',
+      has_result: true,
+      expires_at: 1,
+    }
+    if (config.url?.endsWith('/result')) {
+      data = {
+        data: [{ b64_json: 'png' }],
+        delivery_token: 'proof',
+        private: 'never forward',
+      }
+    }
+    if (config.url?.endsWith('/receipt')) {
+      data = { id: 'task', state: 'received', has_result: false, expires_at: 1 }
+    }
+    if (config.method === 'delete') {
+      data = {
+        id: 'task',
+        state: 'cancelled',
+        has_result: false,
+        expires_at: 1,
+      }
+    }
+    return { config, status: 200, statusText: 'OK', headers: {}, data }
+  }
+  const signal = new AbortController().signal
+  await submitImageTask('task', 'device', 'fixture', 'square', '0', signal)
+  const result = await receiveImageTask('task', 'device', signal)
+  assert.equal(result.delivery_token, 'proof')
+  assert.equal('private' in result, false)
+  assert.equal(
+    calls.some((call) => call.url?.endsWith('/lease')),
+    false
+  )
+  await renewImageTaskLease('task', 'device', signal)
+  assert.equal(
+    (await acknowledgeImageTask('task', 'device', 'proof', signal)).state,
+    'received'
+  )
+  assert.equal(
+    (await cancelImageTask('task', 'device', signal)).state,
+    'cancelled'
+  )
+  for (const call of calls) {
+    assert.equal(call.headers['X-Image-Studio-Protocol'], '2')
+    assert.equal(call.headers['X-Image-Studio-Device'], 'device')
+    if (call.url?.endsWith('/receipt')) {
+      assert.deepEqual(JSON.parse(call.data), { delivery_token: 'proof' })
+    } else {
+      assert.equal((JSON.stringify(call.data) ?? '').includes('proof'), false)
+    }
+  }
+})
+
+test('legacy task receipt omits protocol-2 and proof and accepts its original 204 response', async () => {
+  const {
+    acknowledgeLegacyImageTask,
+    legacyImageTaskStatus,
+    receiveImageTask,
+  } = await import('../task-api')
+  const calls: InternalAxiosRequestConfig[] = []
+  api.defaults.adapter = async (config) => {
+    calls.push(config)
+    const data = config.url?.endsWith('/result')
+      ? { data: [{ b64_json: 'old-paid-png' }] }
+      : {
+          id: 'legacy',
+          state: 'ready',
+          has_result: true,
+          expires_at: 1,
+          protocol: 0,
+        }
+    return {
+      config,
+      status: config.url?.endsWith('/receipt') ? 204 : 200,
+      statusText: 'OK',
+      headers: {},
+      data,
+    }
+  }
+  const signal = new AbortController().signal
+  assert.equal(
+    (await legacyImageTaskStatus('legacy', 'device', signal)).protocol,
+    0
+  )
+  assert.equal(
+    (await receiveImageTask('legacy', 'device', signal, 0)).data?.[0]?.b64_json,
+    'old-paid-png'
+  )
+  await acknowledgeLegacyImageTask('legacy', 'device', signal)
+  for (const call of calls) {
+    assert.equal(call.headers['X-Image-Studio-Protocol'], undefined)
+    assert.notEqual(call.method, 'post')
+    assert.notEqual(call.method, 'delete')
+  }
+  assert.deepEqual(JSON.parse(calls.at(-1)?.data), {})
+})
+
 test('does not charge a different account or login session returned during renewal', async () => {
   for (const changed of ['account', 'session']) {
     authStore.getState().auth.setBundle(authBundle(-1))

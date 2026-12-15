@@ -8,6 +8,7 @@ const IMAGE_HISTORY_OWNER_STORE = 'owners'
 export const IMAGE_HISTORY_OPEN_TIMEOUT_MS = 3_000
 
 export type ImageHistoryItem = {
+  deliveryPending?: boolean
   lineage?: ImageLineage
   aspect: ImageAspect
   blob: Blob
@@ -209,7 +210,8 @@ async function withDatabase<T>(
 }
 
 export async function loadImageHistory(
-  ownerId: number
+  ownerId: number,
+  includePending = false
 ): Promise<ImageHistoryItem[]> {
   const { owner, storedItems } = await withDatabase(async (database) => {
     const transaction = database.transaction(
@@ -241,7 +243,9 @@ export async function loadImageHistory(
       (await hasVerifiedImageFacts(item))
     ) {
       const normalized = normalizeImageHistoryItem(item)
-      if (normalized) validItems.push(normalized)
+      if (normalized && (includePending || !normalized.deliveryPending)) {
+        validItems.push(normalized)
+      }
     } else if (
       item &&
       typeof item === 'object' &&
@@ -306,6 +310,30 @@ export async function deleteImageHistoryItem(
     const images = transaction.objectStore(IMAGE_HISTORY_STORE)
     const item = await requestValue(images.get(id))
     if (isValidImage(item) && item.ownerId === ownerId) images.delete(id)
+    await completeTransaction(transaction)
+  })
+}
+
+/** Promote only after the server confirms receipt; cancelled attempts stay hidden. */
+export async function settleImageHistoryDelivery(
+  ownerId: number,
+  generationId: string,
+  delivered: boolean
+): Promise<void> {
+  await withDatabase(async (database) => {
+    const transaction = database.transaction(IMAGE_HISTORY_STORE, 'readwrite')
+    const images = transaction.objectStore(IMAGE_HISTORY_STORE)
+    const item = await requestValue(
+      images.index('ownerGenerationId').get([ownerId, generationId])
+    )
+    if (
+      isValidImage(item) &&
+      item.ownerId === ownerId &&
+      item.deliveryPending
+    ) {
+      if (delivered) images.put({ ...item, deliveryPending: undefined })
+      else images.delete(item.id)
+    }
     await completeTransaction(transaction)
   })
 }

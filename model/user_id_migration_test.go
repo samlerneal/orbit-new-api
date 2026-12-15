@@ -30,6 +30,7 @@ func newO023CanonicalSchemaFixture(t *testing.T, name string) *gorm.DB {
 	// O-023/O-031 operate on an exact historical schema, not every future
 	// startup schema. Keep their rehearsal fixture at that frozen boundary.
 	require.NoError(t, db.Migrator().DropTable(&ImageStudioKey{}))
+	require.NoError(t, db.Migrator().DropTable(&ImageTaskBilling{}, &ImageTaskLogReceipt{}))
 	return db
 }
 
@@ -43,6 +44,18 @@ func TestLegacyUserMigrationRejectsImageStudioBindingsWithoutMutation(t *testing
 	var after ImageStudioKey
 	require.NoError(t, db.First(&after, "user_id = ?", binding.UserID).Error)
 	assert.Equal(t, binding, after)
+}
+
+func TestImageTaskLedgerMakesLegacyUserMigrationRejectWithoutMutation(t *testing.T) {
+	db := newO023CanonicalSchemaFixture(t, "o023-image-task-ledger-rejected")
+	require.NoError(t, db.AutoMigrate(&ImageTaskBilling{}, &ImageTaskLogReceipt{}))
+	record := ImageTaskBilling{TaskID: "paid-task", ActorID: 7, UserID: 12, State: "received", Reserved: 100, Actual: 100}
+	require.NoError(t, db.Create(&record).Error)
+	require.ErrorIs(t, PrepareO023Schema(db), ErrUnknownUserReference)
+	require.ErrorIs(t, PrepareO031Schema(db), ErrUnknownUserReference)
+	var after ImageTaskBilling
+	require.NoError(t, db.First(&after, "task_id = ?", record.TaskID).Error)
+	assert.Equal(t, record, after)
 }
 
 func TestWaffoSnapshotColumnsRequirePrepareSchema(t *testing.T) {

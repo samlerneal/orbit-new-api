@@ -19,10 +19,12 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 )
 
 const ImageTaskRetention = 72 * time.Hour
 const ImageTaskTimeout = 10 * time.Minute
+const ImageTaskLease = 45 * time.Second
 const imageTaskMaxResultBytes = 30 * 1024 * 1024
 const imageTaskMaxStoreBytes = 1024 * 1024 * 1024
 const imageTaskMaxRecords = 50000
@@ -40,6 +42,8 @@ var (
 // Only delivery metadata is stored here. Prompts, references and credentials
 // stay in the bounded, in-flight request and are not persisted with the task.
 type ImageTask struct {
+	Protocol   int    `json:"protocol,omitempty"`
+	ProofHash  string `json:"proof_hash,omitempty"`
 	ID         string `json:"id"`
 	ActorID    int    `json:"actor_id"`
 	DeviceHash string `json:"device_hash"`
@@ -78,6 +82,7 @@ type ImageTaskStore struct {
 	lock      *os.File
 	tasks     map[string]ImageTask
 	active    map[int]bool
+	cancels   map[string]context.CancelFunc
 	workers   sync.WaitGroup
 	closing   bool
 	closeOnce sync.Once
@@ -143,7 +148,12 @@ func OpenImageTaskStore(directory string) (*ImageTaskStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	store := &ImageTaskStore{directory: directory, aead: aead, lock: lock, tasks: map[string]ImageTask{}, active: map[int]bool{}, now: time.Now}
+	store := &ImageTaskStore{directory: directory, aead: aead, lock: lock, tasks: map[string]ImageTask{}, active: map[int]bool{}, cancels: map[string]context.CancelFunc{}, now: time.Now}
+	if model.DB != nil && model.DB.Migrator().HasTable(&model.ImageTaskBilling{}) {
+		if err = model.RecoverImageTaskBilling(); err != nil {
+			return nil, err
+		}
+	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return nil, err
@@ -160,7 +170,16 @@ func OpenImageTaskStore(directory string) (*ImageTaskStore, error) {
 		if err = common.Unmarshal(data, &task); err != nil || !imageTaskIDPattern.MatchString(task.ID) || entry.Name() != task.ID+".json" || task.ActorID <= 0 {
 			return nil, ErrImageTaskInvalid
 		}
-		if task.State == "running" {
+		if task.Protocol == 2 {
+			record, readErr := model.GetImageTaskBilling(task.ID, task.ActorID, task.DeviceHash)
+			if readErr != nil {
+				return nil, readErr
+			}
+			task.State, task.HasResult = record.State, false
+			if err = store.writeTask(task); err != nil {
+				return nil, err
+			}
+		} else if task.State == "running" {
 			// No paid request is automatically retried after process loss. If a
 			// result was durably written before settlement, it remains claimable.
 			task.State = "uncertain"
@@ -213,6 +232,14 @@ func (store *ImageTaskStore) writeTask(task ImageTask) error {
 }
 
 func (store *ImageTaskStore) Start(parent context.Context, actor int, device, id, input string, run func(context.Context) error) (ImageTask, error) {
+	return store.start(parent, actor, device, id, input, 0, run)
+}
+
+func (store *ImageTaskStore) StartDelivery(parent context.Context, actor int, device, id, input string, run func(context.Context) error) (ImageTask, error) {
+	return store.start(parent, actor, device, id, input, 2, run)
+}
+
+func (store *ImageTaskStore) start(parent context.Context, actor int, device, id, input string, protocol int, run func(context.Context) error) (ImageTask, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if actor <= 0 || device == "" || !imageTaskIDPattern.MatchString(id) {
@@ -223,7 +250,7 @@ func (store *ImageTaskStore) Start(parent context.Context, actor int, device, id
 		if task.ActorID != actor || task.DeviceHash != deviceHash {
 			return ImageTask{}, ErrImageTaskNotFound
 		}
-		if task.State == "not_started" {
+		if task.State == "not_started" || task.State == "cancelled" {
 			return task, nil
 		}
 		if task.InputHash != inputHash {
@@ -254,13 +281,26 @@ func (store *ImageTaskStore) Start(parent context.Context, actor int, device, id
 		return ImageTask{}, ErrImageTaskBusy
 	}
 	task := ImageTask{ID: id, ActorID: actor, DeviceHash: deviceHash, InputHash: inputHash, State: "running", CreatedAt: store.now().Unix(), ExpiresAt: store.now().Add(ImageTaskRetention).Unix()}
+	task.Protocol = protocol
+	if protocol == 2 {
+		record, createErr := model.CreateImageTaskBilling(id, actor, deviceHash, store.now().Add(ImageTaskLease).Unix())
+		if createErr != nil {
+			return ImageTask{}, createErr
+		}
+		if record.State != "pending" || record.Funding != "" {
+			return ImageTask{ID: id, Protocol: 2, State: record.State}, nil
+		}
+		task.ExpiresAt = record.LeaseUntil
+	}
 	if err = store.writeTask(task); err != nil {
 		return ImageTask{}, err
 	}
 	store.tasks[id] = task
 	store.active[actor] = true
 	store.workers.Add(1)
-	go store.execute(context.WithoutCancel(parent), task, run)
+	workerCtx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	store.cancels[id] = cancel
+	go store.execute(workerCtx, task, run)
 	return task, nil
 }
 
@@ -277,7 +317,22 @@ func (store *ImageTaskStore) execute(parent context.Context, task ImageTask, run
 		store.mu.Lock()
 		defer store.mu.Unlock()
 		task = store.tasks[task.ID]
-		if !failed && task.HasResult {
+		if task.Protocol == 2 {
+			record, err := model.GetImageTaskBilling(task.ID, task.ActorID, task.DeviceHash)
+			if err == nil && !failed && task.HasResult && record.State == "ready" && record.LeaseUntil > store.now().Unix() {
+				task.State, task.ExpiresAt = "ready", record.LeaseUntil
+			} else {
+				record, err = model.FinishImageTaskBilling(task.ID, "", false, store.now().Unix())
+				if err == nil {
+					task.State = record.State
+				} else {
+					task.State = "uncertain"
+					common.SysError("image task cancellation awaits durable recovery")
+				}
+				task.HasResult = false
+				_ = os.Remove(filepath.Join(store.directory, task.ID+".image"))
+			}
+		} else if !failed && task.HasResult {
 			task.State = "ready"
 		} else if task.HasResult || panicked || !failed {
 			task.State = "uncertain"
@@ -289,10 +344,17 @@ func (store *ImageTaskStore) execute(parent context.Context, task ImageTask, run
 		}
 		store.tasks[task.ID] = task
 		delete(store.active, task.ActorID)
+		if workerCancel := store.cancels[task.ID]; workerCancel != nil {
+			workerCancel()
+		}
+		delete(store.cancels, task.ID)
 	}()
 	ctx = context.WithValue(ctx, imageTaskPersistKey{}, imageTaskPersist(func(ctx context.Context, data []byte) error {
 		return store.persist(task.ID, ctx, data)
 	}))
+	if task.Protocol == 2 {
+		ctx = context.WithValue(ctx, imageTaskDeliveryKey{}, imageTaskDelivery{id: task.ID, store: store})
+	}
 	failed = run(ctx) != nil
 }
 
@@ -305,9 +367,22 @@ func (store *ImageTaskStore) persist(id string, ctx context.Context, data []byte
 		Data []struct {
 			B64 string `json:"b64_json"`
 		} `json:"data"`
+		DeliveryToken string `json:"delivery_token,omitempty"`
 	}
 	if err := common.Unmarshal(data, &image); err != nil {
 		return err
+	}
+	proofHash := ""
+	if IsImageTaskDeliveryContext(ctx) {
+		if len(image.Data) != 1 || image.Data[0].B64 == "" {
+			return ErrImageTaskInvalid
+		}
+		proof := make([]byte, 32)
+		if _, err := rand.Read(proof); err != nil {
+			return err
+		}
+		image.DeliveryToken = hex.EncodeToString(proof)
+		proofHash = imageTaskHash(image.DeliveryToken)
 	}
 	clean, err := common.Marshal(image)
 	if err != nil {
@@ -324,11 +399,23 @@ func (store *ImageTaskStore) persist(id string, ctx context.Context, data []byte
 	if task.State != "running" || task.HasResult {
 		return ErrImageTaskConflict
 	}
+	if task.Protocol == 2 {
+		record, readErr := model.GetImageTaskBilling(id, task.ActorID, task.DeviceHash)
+		if readErr != nil {
+			return readErr
+		}
+		if record.State != "pending" || record.LeaseUntil <= store.now().Unix() {
+			return ErrImageTaskGone
+		}
+		task.ProofHash, task.ExpiresAt = proofHash, record.LeaseUntil
+	}
 	if err = writeImageTaskFile(filepath.Join(store.directory, id+".image"), encrypted); err != nil {
 		return err
 	}
 	task.HasResult = true
-	task.ExpiresAt = store.now().Add(ImageTaskRetention).Unix()
+	if task.Protocol != 2 {
+		task.ExpiresAt = store.now().Add(ImageTaskRetention).Unix()
+	}
 	task.RequestID, _ = ctx.Value(common.RequestIdKey).(string)
 	if err = store.writeTask(task); err != nil {
 		return err
@@ -349,6 +436,9 @@ func (store *ImageTaskStore) Get(actor int, device, id string) (ImageTask, error
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	task, err := store.task(actor, device, id)
+	if err == nil && task.Protocol == 2 {
+		return store.deliveryState(task)
+	}
 	if err == nil && task.ExpiresAt <= store.now().Unix() {
 		task.State = "expired"
 		task.HasResult = false
@@ -390,6 +480,12 @@ func (store *ImageTaskStore) Result(actor int, device, id string) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
+	if task.Protocol == 2 {
+		task, err = store.deliveryState(task)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if task.ExpiresAt <= store.now().Unix() || !task.HasResult || (task.State != "ready" && task.State != "uncertain") {
 		return nil, ErrImageTaskGone
 	}
@@ -418,6 +514,9 @@ func (store *ImageTaskStore) Acknowledge(actor int, device, id string) error {
 	if err != nil {
 		return err
 	}
+	if task.Protocol == 2 {
+		return ErrImageTaskConflict
+	}
 	if task.State == "received" {
 		return nil
 	}
@@ -438,8 +537,41 @@ func (store *ImageTaskStore) Acknowledge(actor int, device, id string) error {
 
 func (store *ImageTaskStore) Cleanup() error {
 	store.mu.Lock()
-	defer store.mu.Unlock()
+	err := store.cleanupFiles()
+	store.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if model.DB != nil && model.DB.Migrator().HasTable(&model.ImageTaskBilling{}) {
+		return model.FlushImageTaskConsumeLogs()
+	}
+	return nil
+}
+
+func (store *ImageTaskStore) cleanupFiles() error {
 	for id, task := range store.tasks {
+		if task.Protocol == 2 {
+			var err error
+			if task.State != "cancelled" && task.State != "received" {
+				task, err = store.deliveryState(task)
+				if err != nil {
+					return err
+				}
+			}
+			if task.State == "cancelled" || task.State == "received" {
+				if err = os.Remove(filepath.Join(store.directory, id+".image")); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+			// Ledger tombstones remain authoritative after spool metadata expiry.
+			if task.CreatedAt+int64(7*24*time.Hour/time.Second) < store.now().Unix() && (task.State == "cancelled" || task.State == "received") {
+				if err = os.Remove(filepath.Join(store.directory, id+".json")); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				delete(store.tasks, id)
+			}
+			continue
+		}
 		if task.State == "running" || (task.State != "received" && task.ExpiresAt > store.now().Unix()) {
 			continue
 		}
@@ -503,13 +635,19 @@ func InitImageTasks() error {
 	if directory == "" {
 		return nil
 	}
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		return errors.New("image delivery billing requires a transactional log database")
+	}
+	if model.DB == nil || model.LOG_DB == nil || !model.DB.Migrator().HasTable(&model.ImageTaskBilling{}) || !model.LOG_DB.Migrator().HasTable(&model.ImageTaskLogReceipt{}) {
+		return errors.New("image delivery billing migration is required")
+	}
 	store, err := OpenImageTaskStore(directory)
 	if err != nil {
 		return fmt.Errorf("initialize private image task storage: %w", err)
 	}
 	ImageTasks = store
 	go func() {
-		ticker := time.NewTicker(time.Minute)
+		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
 			store.mu.Lock()

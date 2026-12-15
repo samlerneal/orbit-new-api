@@ -13,7 +13,7 @@ import {
   Image01Icon,
   Key01Icon,
   Refresh01Icon,
-  StopIcon,
+  PauseIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
@@ -61,6 +61,10 @@ import { useImageHistory } from '../hooks/use-image-history'
 import { useReferenceImage } from '../hooks/use-reference-image'
 import { imageSeriesCovers, imageSeriesId } from '../lib/image-edit-context'
 import type { ImageHistoryItem } from '../lib/image-history'
+import {
+  normalizeImageReferences,
+  referenceImageFiles,
+} from '../lib/image-references'
 import { studioAspects } from '../lib/studio-aspects'
 import { MAX_IMAGE_BATCH_COUNT, type ImageAspect } from '../types'
 import { ImageHistoryPanel, StudioHistorySidebar } from './studio-history'
@@ -116,13 +120,16 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   const viewRevision = useRef(0)
   const generationViewRevision = useRef(0)
   const promptInput = useRef<HTMLTextAreaElement>(null)
-  const promptRevision = useRef(0)
   const [prompt, setPrompt] = useState('')
   const [submittedPrompt, setSubmittedPrompt] = useState('')
   const [aspect, setAspect] = useState<ImageAspect>('square')
   const [sizeOpen, setSizeOpen] = useState(false)
   const [bookmarkOpen, setBookmarkOpen] = useState(false)
   const [promptOpen, setPromptOpen] = useState(false)
+  const [promptPreview, setPromptPreview] = useState('')
+  const restoredPause = useRef(false)
+  const draftEdited = useRef(false)
+  const [draftRevision, setDraftRevision] = useState(0)
   const [galleryOpen, setGalleryOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [deleteId, setDeleteId] = useState<string | null>(null)
@@ -135,6 +142,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   )
   const attachmentInput = useRef<HTMLInputElement>(null)
   const referenceImage = useReferenceImage(authReady ? authOwnerId : null)
+  const { clear: clearReferences, restore: restoreReferences } = referenceImage
   const generationOwnerRef = useRef<number | null>(null)
   const invalidateCurrentImageRef = useRef<() => void>(() => undefined)
   const [currentImageOwnerId, setCurrentImageOwnerId] = useState<number | null>(
@@ -174,8 +182,9 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     invalidateCurrentImage,
     removeImage,
     stopWaiting,
+    pause,
     resume,
-    endBatch,
+    updateDraft,
   } = useImageGeneration(
     props.requestImage,
     handleGeneratedImage,
@@ -265,6 +274,80 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   const ratio =
     studioAspects.find((option) => option.value === aspect)?.ratio ?? '1:1'
 
+  useEffect(() => {
+    if (state.status !== 'paused') {
+      restoredPause.current = false
+      if (state.status === 'generating') {
+        setPrompt('')
+        clearReferences()
+      }
+      return
+    }
+    if (!state.draft || restoredPause.current) return
+    restoredPause.current = true
+    draftEdited.current = false
+    setPrompt(state.draft.prompt)
+    setSubmittedPrompt(state.draft.prompt)
+    setAspect(state.draft.aspect)
+    setQuantity(state.draft.quantity ?? String(state.draft.total))
+    restoreReferences(
+      referenceImageFiles(state.draft.reference),
+      state.draft.source
+    )
+  }, [state.status, state.draft, restoreReferences, clearReferences])
+
+  useEffect(() => {
+    if (
+      state.status !== 'paused' ||
+      !draftEdited.current ||
+      referenceImage.pending
+    ) {
+      return
+    }
+    draftEdited.current = false
+    void updateDraft?.({
+      model: 'gpt-image-2',
+      prompt,
+      aspect,
+      total: Number.isFinite(count) ? count : 0,
+      quantity,
+      reference: normalizeImageReferences(
+        referenceImage.references.map((image) => image.file)
+      ),
+      source: referenceImage.references[0]?.source,
+    })
+  }, [
+    draftRevision,
+    prompt,
+    aspect,
+    count,
+    quantity,
+    state.status,
+    referenceImage.pending,
+    referenceImage.references,
+    updateDraft,
+  ])
+
+  const markDraftEdited = () => {
+    draftEdited.current = true
+    setDraftRevision((revision) => revision + 1)
+  }
+  const editHistory = async (image: ImageHistoryItem) => {
+    if (await referenceImage.selectVersion(image)) {
+      markDraftEdited()
+      setAspect(image.aspect === 'xiaohongshu' ? 'portrait' : image.aspect)
+      setGalleryOpen(false)
+      promptInput.current?.focus()
+    }
+  }
+  const reuseHistory = (image: ImageHistoryItem) => {
+    markDraftEdited()
+    referenceImage.clear()
+    setPrompt(image.prompt)
+    setAspect(image.aspect === 'xiaohongshu' ? 'portrait' : image.aspect)
+    setGalleryOpen(false)
+  }
+
   const selectHistory = (id: string) => {
     viewRevision.current += 1
     setSelectedHistoryId(id)
@@ -276,7 +359,6 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     setActiveSeriesId(null)
     setGalleryOpen(false)
     setPrompt('')
-    promptRevision.current += 1
     referenceImage.clear()
     setSubmittedPrompt('')
     invalidateCurrentImage()
@@ -284,16 +366,22 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
   }
   const startGeneration = async () => {
     if (
+      state.settling ||
       !promptValid ||
       !quantityValid ||
       referenceImage.pending ||
       !!referenceImage.error ||
       isGenerating ||
-      state.status === 'paused' ||
       !authReady ||
       authOwnerId === null ||
       props.funding?.canGenerate === false
     ) {
+      return
+    }
+    if (state.status === 'paused') {
+      setSubmittedPrompt(prompt)
+      generationViewRevision.current = ++viewRevision.current
+      await resume?.()
       return
     }
     generationOwnerRef.current = authOwnerId
@@ -305,30 +393,28 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
     generationViewRevision.current = ++viewRevision.current
     setGalleryOpen(false)
     setSubmittedPrompt(prompt)
-    const submittedRevision = promptRevision.current
-    const completed = await generate(
+    const references = referenceImage.references.map((image) => image.file)
+    setPrompt('')
+    referenceImage.clear()
+    await generate(
       prompt,
       aspect,
-      referenceImage.references.length > 1
-        ? referenceImage.references.map((image) => image.file)
-        : referenceImage.references[0]?.file,
+      references.length ? references : undefined,
       count,
       source
     )
-    const auth = useAuthStore.getState().auth
-    if (
-      !completed ||
-      auth.bootstrapState !== 'complete' ||
-      auth.user?.id !== authOwnerId
-    ) {
-      return
-    }
-    if (promptRevision.current === submittedRevision) setPrompt('')
-    referenceImage.clear()
   }
   const historyProps = {
     history: imageSeriesCovers(history),
+    seriesImages: history,
     historyUrls,
+    onEdit: editHistory,
+    onPrompt: (image: ImageHistoryItem) => {
+      setPromptPreview(image.prompt)
+      setPromptOpen(true)
+    },
+    onReuse: reuseHistory,
+    editingDisabled: isGenerating || referenceImage.pending,
     onRemove: setDeleteId,
     onSelect: selectHistory,
     selectedHistoryId:
@@ -419,98 +505,55 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                 <>
                   {isGenerating ? (
                     <div
-                      className={cn(
-                        'text-muted-foreground flex flex-col items-center justify-center gap-3 py-4',
-                        displayedUrl ? 'order-last' : 'flex-1'
-                      )}
+                      className='text-muted-foreground flex flex-1 flex-col items-center justify-center gap-3 py-4'
                       role='status'
                     >
                       <span className='border-primary size-10 animate-spin rounded-full border-2 border-t-transparent' />
                       <p>
-                        {t('Generating image {{current}} of {{total}}', {
-                          current: Math.min(
-                            state.images.length + 1,
-                            state.total
-                          ),
-                          total: state.total,
-                        })}
+                        {state.total === 1
+                          ? t('Generating image')
+                          : t('Generating image {{current}} of {{total}}', {
+                              current: Math.min(
+                                (state.completed ?? state.images.length) + 1,
+                                state.total
+                              ),
+                              total: state.total,
+                            })}
                       </p>
-                      {props.recoverable && (
-                        <p className='max-w-sm text-center text-xs'>
-                          {t(
-                            'Leaving this page pauses the remaining images. The started image can be received within 3 days.'
-                          )}
-                        </p>
-                      )}
-                      {props.recoverable && (
-                        <Button
-                          variant='outline'
-                          onClick={() => {
-                            stopWaiting()
-                            void endBatch?.()
-                          }}
-                        >
-                          {t('End batch')}
-                        </Button>
-                      )}
                     </div>
                   ) : null}
-                  {versions.length > 1 && (
+                  {!isGenerating &&
+                  state.status !== 'paused' &&
+                  displayedUrl &&
+                  metadata ? (
                     <div
-                      className='flex flex-wrap justify-center gap-2'
-                      aria-label={t('Batch images')}
+                      className='flex min-h-48 w-full flex-1 flex-col items-center gap-3'
+                      data-image-studio-result
                     >
-                      {versions.map((image, index) => (
-                        <Button
-                          key={image.id}
-                          variant='outline'
-                          className='aria-pressed:border-primary aria-pressed:bg-primary/10 size-20 p-1'
-                          aria-label={t('View image version {{number}}', {
-                            number: index + 1,
-                          })}
-                          aria-pressed={
-                            selected
-                              ? selected.id === image.id
-                              : currentImage?.generationId ===
-                                image.generationId
-                          }
-                          onClick={() => {
-                            viewRevision.current += 1
-                            if (image.saved) setSelectedHistoryId(image.id)
-                            else {
-                              setSelectedHistoryId(null)
-                              setSelectedBatchId(image.generationId ?? null)
-                            }
-                          }}
-                        >
-                          <img
-                            src={image.url}
-                            alt=''
-                            className='size-full rounded object-contain'
-                          />
-                        </Button>
-                      ))}
-                    </div>
-                  )}
-                  {displayedUrl && metadata ? (
-                    <div className='m-auto flex w-full max-w-3xl flex-col items-center gap-3 py-4'>
-                      <img
-                        src={displayedUrl}
-                        width={metadata.width}
-                        height={metadata.height}
-                        alt={t('Generated image')}
-                        className='max-h-[52svh] max-w-full rounded-xl object-contain'
-                      />
+                      <div
+                        className='relative min-h-32 w-full flex-1'
+                        data-image-studio-hero
+                      >
+                        <img
+                          src={displayedUrl}
+                          width={metadata.width}
+                          height={metadata.height}
+                          alt={t('Generated image')}
+                          className='absolute inset-0 size-full rounded-xl object-contain'
+                        />
+                      </div>
                       <p className='text-muted-foreground text-xs'>
                         {metadata.width} × {metadata.height} · PNG
                       </p>
-                      <div className='flex gap-2'>
+                      <div
+                        className='flex shrink-0 gap-2'
+                        data-image-studio-actions
+                      >
                         <StudioIconAction
                           label={t('Edit image')}
                           icon={Edit02Icon}
                           unavailable={
                             isGenerating ||
-                            state.status === 'paused' ||
                             referenceImage.pending ||
                             authOwnerId === null
                           }
@@ -530,6 +573,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                               image &&
                               (await referenceImage.selectVersion(image))
                             ) {
+                              markDraftEdited()
                               // The retired 3:4 preset remains readable history,
                               // but a new edit uses an available output preset.
                               setAspect(
@@ -544,16 +588,19 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                         <StudioIconAction
                           label={t('View image prompt')}
                           icon={FileViewIcon}
-                          onClick={() => setPromptOpen(true)}
+                          onClick={() => {
+                            setPromptPreview(displayedPrompt)
+                            setPromptOpen(true)
+                          }}
                         />
                         <StudioIconAction
                           label={t('Reuse prompt and settings')}
                           icon={Refresh01Icon}
                           unavailable={isGenerating}
                           onClick={() => {
+                            markDraftEdited()
                             referenceImage.clear()
                             setPrompt(displayedPrompt)
-                            promptRevision.current += 1
                             setAspect(metadata.aspect)
                           }}
                         />
@@ -617,32 +664,33 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                       className='text-muted-foreground m-auto flex max-w-md flex-col items-center gap-3 py-6 text-center'
                       role='status'
                     >
-                      <p>{t(state.error)}</p>
+                      <p>
+                        {state.pauseReason === 'interrupted'
+                          ? t('Previous image generation was interrupted')
+                          : t('Paused')}
+                      </p>
                       <p>
                         {t('Generated {{completed}} of {{total}} images.', {
-                          completed: state.images.length,
+                          completed: state.completed ?? state.images.length,
                           total: state.total,
                         })}
                       </p>
-                      <div className='flex gap-2'>
-                        <Button
-                          onClick={() => void resume?.()}
-                          disabled={props.funding?.canGenerate === false}
-                        >
-                          {t('Continue')}
-                        </Button>
-                        <Button
-                          variant='outline'
-                          onClick={() => void endBatch?.()}
-                        >
-                          {t('End batch')}
-                        </Button>
-                      </div>
-                      <p className='text-xs'>
-                        {t(
-                          'Unclaimed images are privately retained for up to 3 days. Receiving an existing image is not charged again.'
+                      {state.pauseReason === 'interrupted' && (
+                        <p>{t('Resume to continue')}</p>
+                      )}
+                      {state.pauseReason !== 'interrupted' &&
+                        state.restored && (
+                          <p>
+                            {t(
+                              'Your previous edits are restored. You can continue generating.'
+                            )}
+                          </p>
                         )}
-                      </p>
+                      {state.error && (
+                        <p role='alert' className='text-destructive text-xs'>
+                          {t(state.error)}
+                        </p>
+                      )}
                     </div>
                   )}
                   {!isGenerating &&
@@ -664,211 +712,279 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
                 </>
               )}
             </section>
-            <section
-              className='bg-background focus-within:border-primary/50 mx-3 mb-3 shrink-0 rounded-2xl border p-3 shadow-sm sm:mx-5 sm:mb-5'
-              aria-label={t('Image composer')}
-              data-image-studio-composer
-            >
-              {saveWarning && (
-                <p className='text-destructive mb-2 text-xs' role='status'>
-                  {t('This image was not saved to history.')}
-                </p>
-              )}
-              {referenceImage.references.length > 0 && (
-                <div className='mb-2 flex flex-wrap gap-2 sm:gap-3'>
-                  {referenceImage.references.map((image, index) => (
-                    <div
-                      key={image.url}
-                      className='relative size-16 sm:size-20'
+            {!galleryOpen &&
+              (versions.length > 1 ||
+                ((isGenerating || state.status === 'paused') &&
+                  versions.length > 0)) && (
+                <div
+                  className='mx-3 mb-3 flex shrink-0 gap-2 overflow-x-auto py-1 sm:mx-5'
+                  aria-label={t('Batch images')}
+                  data-image-studio-filmstrip
+                >
+                  {versions.map((image, index) => (
+                    <Button
+                      key={image.id}
+                      variant='outline'
+                      className='aria-pressed:border-primary aria-pressed:bg-primary/10 size-16 shrink-0 p-1 sm:size-20'
+                      aria-label={t('View image version {{number}}', {
+                        number: index + 1,
+                      })}
+                      aria-pressed={
+                        selected
+                          ? selected.id === image.id
+                          : currentImage?.generationId === image.generationId
+                      }
+                      onClick={() => {
+                        viewRevision.current += 1
+                        if (image.saved) setSelectedHistoryId(image.id)
+                        else {
+                          setSelectedHistoryId(null)
+                          setSelectedBatchId(image.generationId ?? null)
+                        }
+                      }}
                     >
                       <img
                         src={image.url}
-                        alt={t('Reference image')}
-                        className='bg-muted size-full rounded-lg border object-contain'
+                        alt=''
+                        className='size-full rounded object-contain'
                       />
-                      <StudioIconAction
-                        label={t('Remove image')}
-                        accessibleLabel={
-                          image.source
-                            ? t('Remove editing base image')
-                            : t('Remove reference image {{number}}', {
-                                number: index + 1,
-                              })
-                        }
-                        icon={Cancel01Icon}
-                        className='bg-background absolute top-0 right-0 size-6 shadow-sm pointer-coarse:size-8'
-                        unavailable={isGenerating}
-                        onClick={() => referenceImage.remove(image.url)}
-                      />
-                    </div>
+                    </Button>
                   ))}
                 </div>
               )}
-              {referenceImage.pending && (
-                <p role='status' className='text-muted-foreground mb-2 text-xs'>
-                  {t('Checking image…')}
-                </p>
-              )}
-              {referenceImage.error && (
-                <div className='mb-2 flex items-center gap-2'>
-                  <p role='alert' className='text-destructive text-xs'>
-                    {t(referenceImage.error)}
-                  </p>
-                  <StudioIconAction
-                    label={t('Close')}
-                    icon={Cancel01Icon}
-                    onClick={referenceImage.dismissError}
-                  />
-                </div>
-              )}
-              <div className='text-muted-foreground mb-2 flex items-center justify-end gap-2 text-xs'>
-                <label htmlFor={promptId} className='sr-only'>
-                  {t('Image prompt')}
-                </label>
-                <span className={cn(promptLength > 4000 && 'text-destructive')}>
-                  {promptLength} / 4000
-                </span>
-              </div>
-              <textarea
-                ref={promptInput}
-                id={promptId}
-                value={prompt}
-                onChange={(event) => {
-                  promptRevision.current += 1
-                  setPrompt(event.target.value)
-                }}
-                rows={3}
-                className='placeholder:text-muted-foreground max-h-40 min-h-16 w-full resize-y border-0 bg-transparent text-base shadow-none outline-none focus:ring-0 focus-visible:outline-none sm:text-sm'
-                placeholder={
-                  referenceImage.references.length > 0
-                    ? t('Describe how you want to change this image')
-                    : t('Describe a scene, subject, style, or mood')
-                }
-                aria-invalid={promptLength > 4000}
-                aria-describedby={
-                  promptLength > 4000 ? promptErrorId : undefined
-                }
-              />
-              {promptLength > 4000 && (
-                <p
-                  id={promptErrorId}
-                  className='text-destructive text-xs'
-                  role='alert'
-                >
-                  {t('Prompt must be 1 to 4,000 characters.')}
-                </p>
-              )}
-              <div
-                className='mt-2 flex min-w-0 flex-wrap items-center gap-1 sm:gap-2'
-                data-image-studio-config
+            {!galleryOpen && (
+              <section
+                className='bg-background focus-within:border-primary/50 mx-3 mb-3 shrink-0 rounded-2xl border p-3 shadow-sm sm:mx-5 sm:mb-5'
+                aria-label={t('Image composer')}
+                data-image-studio-composer
               >
-                <NativeSelect
-                  aria-label={t('Model')}
-                  defaultValue='gpt-image-2'
-                  className='max-w-40 min-w-28 flex-1 [&>select]:h-9 [&>select]:rounded-full [&>select]:text-xs sm:[&>select]:text-sm pointer-coarse:[&>select]:h-11'
-                >
-                  <NativeSelectOption value='gpt-image-2'>
-                    GPT Image 2
-                  </NativeSelectOption>
-                </NativeSelect>
-                <Button
-                  variant='outline'
-                  size='lg'
-                  className='border-input rounded-full text-xs sm:text-sm pointer-coarse:h-11'
-                  aria-haspopup='dialog'
-                  aria-label={`${t('Image size')}: ${ratio}`}
-                  onClick={() => setSizeOpen(true)}
-                >
-                  <span className='text-muted-foreground'>{t('Size')}</span>
-                  <span>{ratio}</span>
-                </Button>
-                <InputGroup className='h-9 w-18 rounded-full sm:w-20 pointer-coarse:h-11'>
-                  <InputGroupAddon className='text-xs sm:text-sm'>
-                    <label htmlFor={quantityId}>{t('Quantity')}</label>
-                  </InputGroupAddon>
-                  <InputGroupInput
-                    id={quantityId}
-                    type='text'
-                    inputMode='numeric'
-                    pattern='[0-9]*'
-                    value={quantity}
+                {saveWarning && (
+                  <p className='text-destructive mb-2 text-xs' role='status'>
+                    {t('This image was not saved to history.')}
+                  </p>
+                )}
+                {referenceImage.references.length > 0 && (
+                  <div className='mb-2 flex flex-wrap gap-2 sm:gap-3'>
+                    {referenceImage.references.map((image, index) => (
+                      <div
+                        key={image.url}
+                        className='relative size-16 sm:size-20'
+                      >
+                        <img
+                          src={image.url}
+                          alt={t('Reference image')}
+                          className='bg-muted size-full rounded-lg border object-contain'
+                        />
+                        <StudioIconAction
+                          label={t('Remove image')}
+                          accessibleLabel={
+                            image.source
+                              ? t('Remove editing base image')
+                              : t('Remove reference image {{number}}', {
+                                  number: index + 1,
+                                })
+                          }
+                          icon={Cancel01Icon}
+                          className='bg-background absolute top-0 right-0 size-6 shadow-sm pointer-coarse:size-8'
+                          unavailable={isGenerating}
+                          onClick={() => {
+                            markDraftEdited()
+                            referenceImage.remove(image.url)
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {referenceImage.pending && (
+                  <p
+                    role='status'
+                    className='text-muted-foreground mb-2 text-xs'
+                  >
+                    {t('Checking image…')}
+                  </p>
+                )}
+                {referenceImage.error && (
+                  <div className='mb-2 flex items-center gap-2'>
+                    <p role='alert' className='text-destructive text-xs'>
+                      {t(referenceImage.error)}
+                    </p>
+                    <StudioIconAction
+                      label={t('Close')}
+                      icon={Cancel01Icon}
+                      onClick={referenceImage.dismissError}
+                    />
+                  </div>
+                )}
+                <div className='relative' data-image-studio-prompt-field>
+                  <label htmlFor={promptId} className='sr-only'>
+                    {t('Image prompt')}
+                  </label>
+                  <textarea
+                    ref={promptInput}
+                    id={promptId}
+                    value={prompt}
                     disabled={isGenerating}
-                    onChange={(event) => setQuantity(event.target.value)}
-                    aria-invalid={!quantityValid}
-                    aria-describedby={
-                      !quantityValid ? quantityErrorId : undefined
-                    }
-                    className='min-w-0 px-2 text-center text-xs sm:text-sm'
-                  />
-                </InputGroup>
-                <span className='ml-auto inline-flex items-center gap-1 sm:gap-2'>
-                  <input
-                    ref={attachmentInput}
-                    type='file'
-                    multiple
-                    accept='image/png,image/jpeg,image/webp'
-                    aria-label={t('Reference image file')}
-                    hidden
-                    disabled={isGenerating || referenceImage.pending}
                     onChange={(event) => {
-                      const files = [...(event.target.files ?? [])]
-                      event.target.value = ''
-                      if (files.length && !isGenerating) {
-                        void referenceImage.select(files)
-                      }
+                      markDraftEdited()
+                      setPrompt(event.target.value)
                     }}
-                  />
-                  <StudioIconAction
-                    label={t('Add image')}
-                    icon={Attachment01Icon}
-                    unavailable={
-                      isGenerating ||
-                      referenceImage.pending ||
-                      !authReady ||
-                      authOwnerId === null
+                    rows={3}
+                    className='placeholder:text-muted-foreground block max-h-40 min-h-20 w-full resize-y rounded-lg border-0 bg-transparent pb-6 text-base shadow-none outline-none focus:ring-0 focus-visible:outline-none sm:text-sm'
+                    placeholder={
+                      referenceImage.references.length > 0
+                        ? t('Describe how you want to change this image')
+                        : t('Describe a scene, subject, style, or mood')
                     }
-                    onClick={() => attachmentInput.current?.click()}
+                    aria-invalid={promptLength > 4000}
+                    aria-describedby={
+                      promptLength > 4000 ? promptErrorId : undefined
+                    }
                   />
-                  {isGenerating ? (
-                    <StudioIconAction
-                      label={
-                        props.recoverable ? t('Pause batch') : t('Stop waiting')
-                      }
-                      icon={StopIcon}
-                      onClick={stopWaiting}
-                    />
-                  ) : (
-                    <StudioIconAction
-                      label={t('Generate image')}
-                      icon={ArrowUp01Icon}
-                      variant='default'
-                      unavailable={
-                        !promptValid ||
-                        !quantityValid ||
-                        referenceImage.pending ||
-                        !!referenceImage.error ||
-                        !authReady ||
-                        authOwnerId === null ||
-                        props.funding?.canGenerate === false ||
-                        state.status === 'paused'
-                      }
-                      onClick={startGeneration}
-                    />
-                  )}
-                </span>
-              </div>
-              {!quantityValid && (
-                <p
-                  id={quantityErrorId}
-                  role='alert'
-                  className='text-destructive mt-2 text-xs'
+                  <span
+                    className={cn(
+                      'text-muted-foreground pointer-events-none absolute right-2 bottom-1 text-xs',
+                      promptLength > 4000 && 'text-destructive'
+                    )}
+                    data-image-studio-counter
+                  >
+                    {promptLength} / 4000
+                  </span>
+                </div>
+                {promptLength > 4000 && (
+                  <p
+                    id={promptErrorId}
+                    className='text-destructive text-xs'
+                    role='alert'
+                  >
+                    {t('Prompt must be 1 to 4,000 characters.')}
+                  </p>
+                )}
+                <div
+                  className='mt-2 flex min-w-0 flex-wrap items-center gap-1 sm:gap-2'
+                  data-image-studio-config
                 >
-                  {t('Enter a whole number from 1 to {{max}}.', {
-                    max: MAX_IMAGE_BATCH_COUNT,
-                  })}
-                </p>
-              )}
-            </section>
+                  <NativeSelect
+                    aria-label={t('Model')}
+                    defaultValue='gpt-image-2'
+                    disabled={isGenerating}
+                    className='max-w-40 min-w-28 flex-1 [&>select]:h-9 [&>select]:rounded-full [&>select]:text-xs sm:[&>select]:text-sm pointer-coarse:[&>select]:h-11'
+                  >
+                    <NativeSelectOption value='gpt-image-2'>
+                      GPT Image 2
+                    </NativeSelectOption>
+                  </NativeSelect>
+                  <Button
+                    variant='outline'
+                    size='lg'
+                    className='border-input rounded-full text-xs sm:text-sm pointer-coarse:h-11'
+                    aria-haspopup='dialog'
+                    aria-label={`${t('Image size')}: ${ratio}`}
+                    disabled={isGenerating}
+                    onClick={() => setSizeOpen(true)}
+                  >
+                    <span className='text-muted-foreground'>{t('Size')}</span>
+                    <span>{ratio}</span>
+                  </Button>
+                  <InputGroup className='h-9 w-24 rounded-full pointer-coarse:h-11'>
+                    <InputGroupAddon className='text-xs sm:text-sm'>
+                      <label htmlFor={quantityId}>{t('Quantity')}</label>
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      id={quantityId}
+                      type='text'
+                      inputMode='numeric'
+                      pattern='[0-9]*'
+                      value={quantity}
+                      disabled={isGenerating}
+                      onChange={(event) => {
+                        markDraftEdited()
+                        setQuantity(event.target.value)
+                      }}
+                      aria-invalid={!quantityValid}
+                      aria-describedby={
+                        !quantityValid ? quantityErrorId : undefined
+                      }
+                      className='min-w-0 px-2 text-center text-xs sm:text-sm'
+                    />
+                  </InputGroup>
+                  <span className='ml-auto inline-flex items-center gap-1 sm:gap-2'>
+                    <input
+                      ref={attachmentInput}
+                      type='file'
+                      multiple
+                      accept='image/png,image/jpeg,image/webp'
+                      aria-label={t('Reference image file')}
+                      hidden
+                      disabled={isGenerating || referenceImage.pending}
+                      onChange={(event) => {
+                        const files = [...(event.target.files ?? [])]
+                        event.target.value = ''
+                        if (files.length && !isGenerating) {
+                          void referenceImage.select(files).then((selected) => {
+                            if (selected) markDraftEdited()
+                          })
+                        }
+                      }}
+                    />
+                    <StudioIconAction
+                      label={t('Add image')}
+                      icon={Attachment01Icon}
+                      unavailable={
+                        isGenerating ||
+                        referenceImage.pending ||
+                        !authReady ||
+                        authOwnerId === null
+                      }
+                      onClick={() => attachmentInput.current?.click()}
+                    />
+                    {isGenerating ? (
+                      <StudioIconAction
+                        label={
+                          props.recoverable
+                            ? t('Pause batch')
+                            : t('Stop waiting')
+                        }
+                        icon={PauseIcon}
+                        onClick={props.recoverable ? pause : stopWaiting}
+                      />
+                    ) : (
+                      <StudioIconAction
+                        label={
+                          state.status === 'paused'
+                            ? t('Continue')
+                            : t('Generate image')
+                        }
+                        icon={ArrowUp01Icon}
+                        variant='default'
+                        unavailable={
+                          state.settling ||
+                          !promptValid ||
+                          !quantityValid ||
+                          referenceImage.pending ||
+                          !!referenceImage.error ||
+                          !authReady ||
+                          authOwnerId === null ||
+                          props.funding?.canGenerate === false
+                        }
+                        onClick={startGeneration}
+                      />
+                    )}
+                  </span>
+                </div>
+                {!quantityValid && (
+                  <p
+                    id={quantityErrorId}
+                    role='alert'
+                    className='text-destructive mt-2 text-xs'
+                  >
+                    {t('Enter a whole number from 1 to {{max}}.', {
+                      max: MAX_IMAGE_BATCH_COUNT,
+                    })}
+                  </p>
+                )}
+              </section>
+            )}
           </div>
         </div>
       </main>
@@ -877,7 +993,7 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
         <DialogContent>
           <DialogTitle>{t('View image prompt')}</DialogTitle>
           <DialogDescription className='max-h-[60svh] overflow-y-auto break-words whitespace-pre-wrap'>
-            {displayedPrompt}
+            {promptPreview}
           </DialogDescription>
         </DialogContent>
       </Dialog>
@@ -886,7 +1002,10 @@ export function ImageStudioWorkbench(props: ImageStudioWorkbenchProps) {
           aspect={aspect}
           open={sizeOpen}
           onOpenChange={setSizeOpen}
-          onConfirm={setAspect}
+          onConfirm={(value) => {
+            if (value !== aspect) markDraftEdited()
+            setAspect(value)
+          }}
         />
       )}
       <Dialog open={bookmarkOpen} onOpenChange={setBookmarkOpen}>

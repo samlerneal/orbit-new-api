@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   imageContextError,
   imageEditSource,
+  isImageLineage,
   type ImageEditSource,
 } from '../lib/image-edit-context'
 import {
@@ -136,6 +137,37 @@ export function useReferenceImage(ownerId: number | null) {
     }
   }
 
+  // These Files were validated before the browser checkpoint was written. Restore
+  // the complete selection atomically, without appending or losing branch context.
+  const restore = useCallback(
+    (files: File[], source?: ImageEditSource) => {
+      invalidateSelection()
+      const currentOwner = owner.current
+      if (currentOwner === null) return
+      if (
+        (files.length && !validReferenceFiles(files)) ||
+        (source && (!files.length || !isImageLineage(source)))
+      ) {
+        setError(referenceImageErrorMessage)
+        return
+      }
+      const restored = files.map((file, index) => {
+        const url = URL.createObjectURL(file)
+        urls.current.add(url)
+        return {
+          file,
+          url,
+          ownerId: currentOwner,
+          source: index === 0 ? source : undefined,
+        }
+      })
+      setReferences(restored)
+      setError(null)
+      setPending(false)
+    },
+    [invalidateSelection]
+  )
+
   return {
     references: references.filter((image) => image.ownerId === ownerId),
     error,
@@ -145,5 +177,6 @@ export function useReferenceImage(ownerId: number | null) {
     remove,
     select,
     selectVersion,
+    restore,
   }
 }

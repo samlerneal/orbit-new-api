@@ -62,7 +62,7 @@ func imageTaskError(c *gin.Context, err error) {
 }
 
 func imageTaskView(task service.ImageTask) gin.H {
-	return gin.H{"id": task.ID, "state": task.State, "has_result": task.HasResult, "expires_at": task.ExpiresAt, "request_id": task.RequestID}
+	return gin.H{"id": task.ID, "state": task.State, "has_result": task.HasResult, "expires_at": task.ExpiresAt, "request_id": task.RequestID, "protocol": task.Protocol}
 }
 
 // The internal dispatch runs the existing authentication, funding, distributor,
@@ -72,6 +72,10 @@ func SubmitImageStudioTask(dispatch http.Handler, edit bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		actor, device, ok := imageTaskIdentity(c)
 		if !ok {
+			return
+		}
+		if c.GetHeader("X-Image-Studio-Protocol") != "2" {
+			c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": gin.H{"code": "IMAGE_STUDIO_REFRESH_REQUIRED", "message": "Refresh the image studio before generating another image."}})
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, constant.ImageStudioRequestMaxBytes))
@@ -90,7 +94,7 @@ func SubmitImageStudioTask(dispatch http.Handler, edit bool) gin.HandlerFunc {
 		digest.Write([]byte(request.URL.Path + "\n" + request.Header.Get("X-Image-Studio-Funding-Revision") + "\n" + request.Header.Get("Content-Type") + "\n"))
 		digest.Write(body)
 		fingerprint := hex.EncodeToString(digest.Sum(nil))
-		task, err := service.ImageTasks.Start(c.Request.Context(), actor, device, c.GetHeader("X-Image-Task-Id"), fingerprint, func(ctx context.Context) error {
+		task, err := service.ImageTasks.StartDelivery(c.Request.Context(), actor, device, c.GetHeader("X-Image-Task-Id"), fingerprint, func(ctx context.Context) error {
 			request = request.Clone(ctx)
 			request.Body = io.NopCloser(bytes.NewReader(body))
 			request.ContentLength = int64(len(body))
@@ -162,6 +166,10 @@ func GetImageStudioTaskResult(c *gin.Context) {
 		imageTaskError(c, err)
 		return
 	}
+	if !task.HasResult || (task.State != "ready" && task.State != "uncertain") {
+		imageTaskError(c, service.ErrImageTaskGone)
+		return
+	}
 	c.Header(common.RequestIdKey, task.RequestID)
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Data(http.StatusOK, gin.MIMEJSON, data)
@@ -172,9 +180,63 @@ func AcknowledgeImageStudioTask(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if c.GetHeader("X-Image-Studio-Protocol") == "2" {
+		var body struct {
+			DeliveryToken string `json:"delivery_token"`
+		}
+		if err := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 1024), &body); err != nil {
+			imageTaskError(c, service.ErrImageTaskInvalid)
+			return
+		}
+		task, err := service.ImageTasks.AcknowledgeDelivery(actor, device, c.Param("id"), body.DeliveryToken)
+		if err != nil {
+			if task.State == "cancelled" || task.State == "received" {
+				c.JSON(http.StatusConflict, imageTaskView(task))
+				return
+			}
+			imageTaskError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, imageTaskView(task))
+		return
+	}
 	if err := service.ImageTasks.Acknowledge(actor, device, c.Param("id")); err != nil {
 		imageTaskError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+func RenewImageStudioTaskLease(c *gin.Context) {
+	actor, device, ok := imageTaskIdentity(c)
+	if !ok {
+		return
+	}
+	if c.GetHeader("X-Image-Studio-Protocol") != "2" {
+		imageTaskError(c, service.ErrImageTaskConflict)
+		return
+	}
+	task, err := service.ImageTasks.RenewLease(actor, device, c.Param("id"))
+	if err != nil {
+		imageTaskError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, imageTaskView(task))
+}
+
+func CancelImageStudioTask(c *gin.Context) {
+	actor, device, ok := imageTaskIdentity(c)
+	if !ok {
+		return
+	}
+	if c.GetHeader("X-Image-Studio-Protocol") != "2" {
+		imageTaskError(c, service.ErrImageTaskConflict)
+		return
+	}
+	task, err := service.ImageTasks.CancelDelivery(actor, device, c.Param("id"))
+	if err != nil {
+		imageTaskError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, imageTaskView(task))
 }

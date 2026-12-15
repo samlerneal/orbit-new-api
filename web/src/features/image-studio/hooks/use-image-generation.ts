@@ -360,6 +360,14 @@ export function useImageGeneration(
       'resume' in lifecycleRef.current
         ? lifecycleRef.current.resume
         : undefined,
+    pause:
+      'pause' in lifecycleRef.current
+        ? lifecycleRef.current.pause
+        : lifecycleRef.current.stopWaiting,
+    updateDraft:
+      'updateDraft' in lifecycleRef.current
+        ? lifecycleRef.current.updateDraft
+        : undefined,
     endBatch:
       'endBatch' in lifecycleRef.current
         ? lifecycleRef.current.endBatch

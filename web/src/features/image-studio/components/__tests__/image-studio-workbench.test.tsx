@@ -404,15 +404,12 @@ describe('image studio workbench', () => {
     await act(async () => setTextareaValue('Change the color'))
     await act(async () => action('Generate image').click())
     assert.equal(requests.length, 1)
-    assert.equal(requests[0].reference, file)
+    assert.equal(referenceImageFiles(requests[0].reference)[0], file)
     assert.equal(action('Add image').getAttribute('aria-disabled'), 'true')
-    assert.equal(
-      action('Remove reference image 1').getAttribute('aria-disabled'),
-      'true'
-    )
-    await act(async () => action('Stop waiting').click())
-    await act(async () => action('Remove reference image 1').click())
     assert.equal(container.querySelector('img[alt="Reference image"]'), null)
+    await act(async () => action('Stop waiting').click())
+    assert.equal(container.querySelector('img[alt="Reference image"]'), null)
+    await act(async () => setTextareaValue('Text only'))
     await act(async () => action('Generate image').click())
     assert.equal(requests.length, 2)
     assert.equal(requests[1].reference, undefined)
@@ -732,7 +729,10 @@ describe('image studio workbench', () => {
     chooseAspect('Landscape')
     flushSync(() => setTextareaValue('A wide local fixture'))
     flushSync(() => generateButton().click())
-    chooseAspect('Square image')
+    assert.equal(
+      (action('Image size: 3:2') as HTMLButtonElement).disabled,
+      true
+    )
     assert.equal(requests[0].aspect, 'landscape')
     response.resolve({ data: [{ b64_json: landscapePngBase64 }] })
     await act(async () => {
@@ -742,10 +742,10 @@ describe('image studio workbench', () => {
     assert.equal(image?.getAttribute('width'), '1536')
     assert.equal(image?.getAttribute('height'), '1024')
     assert.match(image?.className ?? '', /object-contain/)
-    assert.ok(container.querySelector('[aria-label="Image size: 1:1"]'))
+    assert.ok(container.querySelector('[aria-label="Image size: 3:2"]'))
   })
 
-  test('clears the submitted prompt and reference only after a successful batch', async () => {
+  test('clears the submitted prompt and references immediately while generation is pending', async () => {
     const response = deferred<{ data: Array<{ b64_json: string }> }>()
     renderWorkbench(() => response.promise)
     const input = container.querySelector(
@@ -764,7 +764,8 @@ describe('image studio workbench', () => {
     )
     await act(async () => setTextareaValue('Submitted prompt'))
     await act(async () => generateButton().click())
-    assert.ok(container.querySelector('img[alt="Reference image"]'))
+    assert.equal(container.querySelector('img[alt="Reference image"]'), null)
+    assert.equal(container.querySelector('textarea')?.value, '')
     await act(async () =>
       response.resolve({ data: [{ b64_json: squarePngBase64 }] })
     )
@@ -777,23 +778,22 @@ describe('image studio workbench', () => {
     assert.ok(action('Image size: 1:1'))
   })
 
-  test('preserves a next prompt typed during generation and keeps failed input', async () => {
+  test('disables the cleared prompt during generation and enables it after completion', async () => {
     const response = deferred<{ data: Array<{ b64_json: string }> }>()
     renderWorkbench(() => response.promise)
     await act(async () => setTextareaValue('First prompt'))
     await act(async () => generateButton().click())
-    await act(async () => setTextareaValue('Next prompt'))
+    assert.equal(container.querySelector('textarea')?.disabled, true)
+    assert.equal(container.querySelector('textarea')?.value, '')
     await act(async () =>
       response.resolve({ data: [{ b64_json: squarePngBase64 }] })
     )
     assert.equal(
       (container.querySelector('textarea') as HTMLTextAreaElement).value,
-      'Next prompt'
+      ''
     )
-    renderWorkbench(async () => {
-      throw new Error('failure')
-    })
-    await act(async () => generateButton().click())
+    assert.equal(container.querySelector('textarea')?.disabled, false)
+    await act(async () => setTextareaValue('Next prompt'))
     assert.equal(
       (container.querySelector('textarea') as HTMLTextAreaElement).value,
       'Next prompt'
@@ -857,7 +857,7 @@ describe('image studio workbench', () => {
     assert.ok(action('Download image'))
   })
 
-  test('keeps completed images and submitted input after a later batch request fails without retrying', async () => {
+  test('keeps completed images after a later legacy batch request fails without retrying', async () => {
     await act(async () =>
       renderWorkbench(async (prompt, aspect, signal) => {
         requests.push({ prompt, aspect, signal })
@@ -878,7 +878,7 @@ describe('image studio workbench', () => {
     )
     assert.equal(
       (container.querySelector('textarea') as HTMLTextAreaElement).value,
-      'Partial batch'
+      ''
     )
   })
 
@@ -1052,12 +1052,12 @@ describe('image studio workbench', () => {
         })
       )
     )
-    action('View saved image: Saved prompt one').click()
+    action('View saved image: 1024 × 1024').click()
     assert.deepEqual(selected, ['one'])
     action('Delete image').click()
     assert.deepEqual(removed, ['one'])
     assert.equal(action('Download image').getAttribute('href'), 'blob:saved')
-    assert.match(
+    assert.doesNotMatch(
       container.querySelector('article')?.textContent ?? '',
       /Saved prompt one/
     )
@@ -1066,7 +1066,10 @@ describe('image studio workbench', () => {
       /1024 × 1024 · PNG/
     )
     assert.ok(container.querySelector('time[datetime]'))
-    assert.match(container.textContent ?? '', /Clearing site data removes it/)
+    assert.match(
+      container.textContent ?? '',
+      /Image history is stored in this browser/
+    )
     assert.equal(
       container.querySelector('article [data-slot="tooltip-content"]'),
       null
@@ -1191,9 +1194,11 @@ describe('image studio workbench', () => {
     flushSync(() => all.click())
     assert.match(
       container.querySelector('[data-image-studio-stage]')?.textContent ?? '',
-      /stored only in this browser/
+      /stored in this browser/
     )
+    assert.equal(container.querySelector('[data-image-studio-composer]'), null)
     flushSync(() => action('Back to preview').click())
+    assert.ok(container.querySelector('[data-image-studio-composer]'))
     assert.equal(
       container.querySelector('[aria-label="Back to preview"]'),
       null

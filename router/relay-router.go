@@ -72,6 +72,8 @@ func SetRelayRouter(router *gin.Engine) {
 		playgroundRouter.GET("/image-tasks/:id", middleware.ImageTaskRateLimit(false), controller.GetImageStudioTask)
 		playgroundRouter.GET("/image-tasks/:id/result", middleware.ImageTaskRateLimit(false), controller.GetImageStudioTaskResult)
 		playgroundRouter.PUT("/image-tasks/:id/receipt", middleware.ImageTaskRateLimit(false), controller.AcknowledgeImageStudioTask)
+		playgroundRouter.PUT("/image-tasks/:id/lease", middleware.ImageTaskRateLimit(false), controller.RenewImageStudioTaskLease)
+		playgroundRouter.DELETE("/image-tasks/:id", middleware.ImageTaskRateLimit(true), controller.CancelImageStudioTask)
 		playgroundRouter.PUT("/image-tasks/:id/reconcile", middleware.ImageTaskRateLimit(true), controller.ReconcileImageStudioTask)
 	}
 	relayV1Router := router.Group("/v1")

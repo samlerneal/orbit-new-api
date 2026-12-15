@@ -142,6 +142,18 @@ try {
       IDBObjectStore.prototype.put = originalPut
     }
     const afterStorageFailure = await history.loadImageHistory(47)
+    await history.saveImageHistoryItem({
+      ...item(60, 52),
+      deliveryPending: true,
+    })
+    const hiddenDelivery = await history.loadImageHistory(52)
+    const stagedDelivery = await history.loadImageHistory(52, true)
+    await history.settleImageHistoryDelivery(52, '60', false)
+    const cancelledDelivery = await history.loadImageHistory(52, true)
+    await history.saveImageHistoryItem({
+      ...item(61, 52),
+      deliveryPending: true,
+    })
     const lineage = {
       seriesId: 'editing-series',
       parentId: 'selected-version',
@@ -182,7 +194,70 @@ try {
       },
       50
     )
+    await window.batchTest.saveImageBatch(
+      {
+        ...editingBatch,
+        ownerId: 53,
+        model: 'gpt-image-2',
+        draftChanged: true,
+        draft: {
+          model: 'gpt-image-2',
+          prompt: 'Continue with green sky',
+          aspect: 'portrait',
+          total: 5,
+          reference: [
+            new File([blob], 'base.png', { type: 'image/png' }),
+            new File([blob], 'style.png', { type: 'image/png' }),
+          ],
+          source: {
+            seriesId: lineage.seriesId,
+            parentId: 'selected-version',
+            context: lineage.context.slice(0, -1),
+          },
+        },
+      },
+      53
+    )
+    window.batchTest.markImageBatchPaused(53, 'paused')
+    const textOnlyBatch = {
+      ...editingBatch,
+      ownerId: 54,
+      lineage: undefined,
+      reference: [],
+      draftChanged: true,
+      draft: {
+        model: 'gpt-image-2',
+        prompt: 'Revised text-only prompt',
+        aspect: 'portrait',
+        total: 1,
+        reference: [],
+      },
+    }
+    await window.batchTest.saveImageBatch(textOnlyBatch, 54)
+    // Existing draft rows may already contain the old empty-array form. Test
+    // the actual decoder as well as the normalized write path.
+    await new Promise((resolve, reject) => {
+      const open = indexedDB.open('orbit-image-batches-v1', 2)
+      open.onerror = () => reject(open.error)
+      open.onsuccess = () => {
+        const transaction = open.result.transaction('batches', 'readwrite')
+        transaction
+          .objectStore('batches')
+          .put({ ...textOnlyBatch, ownerId: 55 })
+        transaction.oncomplete = () => {
+          open.result.close()
+          resolve()
+        }
+        transaction.onerror = () => {
+          open.result.close()
+          reject(transaction.error)
+        }
+      }
+    })
     return {
+      hiddenDeliveryCount: hiddenDelivery.length,
+      stagedDeliveryCount: stagedDelivery.length,
+      cancelledDeliveryCount: cancelledDelivery.length,
       overTwenty: overTwenty.map((entry) => entry.id),
       largeCount: overHundredMiB.length,
       largeBytes: overHundredMiB.reduce(
@@ -203,6 +278,9 @@ try {
   assert.deepEqual(results.otherOwnerDelete, results.deduplicated)
   assert.equal(results.storageError, 'QuotaExceededError')
   assert.deepEqual(results.afterStorageFailure, results.deduplicated)
+  assert.equal(results.hiddenDeliveryCount, 0)
+  assert.equal(results.stagedDeliveryCount, 1)
+  assert.equal(results.cancelledDeliveryCount, 0)
 
   await page.reload()
   await page.addScriptTag({ path: path.join(temporaryDirectory, 'history.js') })
@@ -216,7 +294,33 @@ try {
     const batch = await window.batchTest.loadImageBatch(49)
     const multiple = await window.batchTest.loadImageBatch(50)
     const otherOwner = await window.batchTest.loadImageBatch(51)
+    const editedDraft = await window.batchTest.loadImageBatch(53)
+    const textOnly = await window.batchTest.loadImageBatch(54)
+    const oldEmptyArray = await window.batchTest.loadImageBatch(55)
+    const pendingBefore = await window.historyTest.loadImageHistory(52)
+    await window.historyTest.settleImageHistoryDelivery(52, '61', true)
+    const promoted = await window.historyTest.loadImageHistory(52)
     return {
+      pendingBefore: pendingBefore.length,
+      promoted: promoted.map((item) => ({
+        id: item.generationId,
+        pending: item.deliveryPending,
+        bytes: item.blob.size,
+      })),
+      draft: {
+        ...editedDraft.draft,
+        reference: editedDraft.draft.reference.map((file) => ({
+          name: file.name,
+          size: file.size,
+        })),
+      },
+      pauseReason: editedDraft.pauseReason,
+      emptyReferences: [textOnly, oldEmptyArray].map((entry) => ({
+        reference: entry.reference,
+        draftReference: entry.draft.reference,
+        prompt: entry.draft.prompt,
+        aspect: entry.draft.aspect,
+      })),
       image: image.lineage,
       batch: batch.lineage,
       referenceType: batch.reference.type,
@@ -240,6 +344,35 @@ try {
   ])
   assert.deepEqual(editingAfterReload.multipleLineage, editingAfterReload.batch)
   assert.equal(editingAfterReload.otherOwner, null)
+  assert.equal(editingAfterReload.pendingBefore, 0)
+  assert.equal(editingAfterReload.promoted.length, 1)
+  assert.equal(editingAfterReload.promoted[0].id, '61')
+  assert.equal(editingAfterReload.promoted[0].pending, undefined)
+  assert.ok(editingAfterReload.promoted[0].bytes > 0)
+  assert.equal(editingAfterReload.pauseReason, 'paused')
+  assert.deepEqual(editingAfterReload.emptyReferences, [
+    {
+      reference: undefined,
+      draftReference: undefined,
+      prompt: 'Revised text-only prompt',
+      aspect: 'portrait',
+    },
+    {
+      reference: undefined,
+      draftReference: undefined,
+      prompt: 'Revised text-only prompt',
+      aspect: 'portrait',
+    },
+  ])
+  assert.equal(editingAfterReload.draft.model, 'gpt-image-2')
+  assert.equal(editingAfterReload.draft.prompt, 'Continue with green sky')
+  assert.equal(editingAfterReload.draft.aspect, 'portrait')
+  assert.equal(editingAfterReload.draft.total, 5)
+  assert.equal(editingAfterReload.draft.source.parentId, 'selected-version')
+  assert.deepEqual(
+    editingAfterReload.draft.reference.map((file) => file.name),
+    ['base.png', 'style.png']
+  )
   assert.deepEqual(errors, [])
   console.log(
     'PASS: history survives 20+ images, 100+ MiB, reload, concurrent deduplication, owner isolation and a failed new write; edit ancestry and pending reference survive reload; model requests=0'

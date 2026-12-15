@@ -11,6 +11,15 @@ export function referenceImageFiles(reference?: ImageReferences): File[] {
   return Array.isArray(reference) ? reference : [reference]
 }
 
+/** An empty upload selection is text-to-image, including restored drafts. */
+export function normalizeImageReferences(
+  reference?: ImageReferences
+): ImageReferences | undefined {
+  return Array.isArray(reference) && reference.length === 0
+    ? undefined
+    : reference
+}
+
 export function validReferenceFiles(files: File[]): boolean {
   return (
     files.length > 0 &&

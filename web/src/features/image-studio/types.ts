@@ -2,7 +2,8 @@ import type {
   ImageDiagnostic,
   ImageDiagnosticContext,
 } from './lib/image-diagnostics'
-import type { ImageLineage } from './lib/image-edit-context'
+import type { ImageEditSource, ImageLineage } from './lib/image-edit-context'
+import type { ImageReferences } from './lib/image-references'
 
 export type ImageAspect = 'square' | 'xiaohongshu' | 'landscape' | 'portrait'
 
@@ -40,6 +41,7 @@ export type ImageGenerationResponse = {
   data?: Array<{ b64_json?: string }>
   diagnosticContext?: ImageDiagnosticContext
   generationId?: string
+  delivery_token?: string
 }
 
 export type GeneratedImage = {
@@ -55,10 +57,25 @@ export type GeneratedImage = {
 
 export const MAX_IMAGE_BATCH_COUNT = 10
 
+export type ImageBatchDraft = {
+  model: 'gpt-image-2'
+  prompt: string
+  aspect: ImageAspect
+  total: number
+  quantity?: string
+  reference?: ImageReferences
+  source?: ImageEditSource
+}
+
 export type ImageGenerationState = {
   ownerId?: number | null
   images: GeneratedImage[]
   total: number
+  draft?: ImageBatchDraft
+  pauseReason?: 'paused' | 'interrupted'
+  restored?: boolean
+  completed?: number
+  settling?: boolean
 } & (
   | { status: 'idle'; imageUrl: null; error: null }
   | {
