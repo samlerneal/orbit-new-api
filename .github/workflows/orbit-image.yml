@@ -80,6 +80,9 @@ jobs:
       - name: Compile complete backend
         run: go build -o /tmp/orbit-new-api .
 
+      - name: Verify real image task startup and restart recovery
+        run: go test -race . -run '^TestImageTaskResourceStartupAndRestartRecovery$' -count=1 -timeout=150s
+
   publish:
     name: Publish fixed amd64 image
     needs: verify

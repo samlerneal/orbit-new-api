@@ -298,9 +298,6 @@ func InitResources() error {
 	ratio_setting.InitRatioSettings()
 
 	service.InitHttpClient()
-	if err := service.InitImageTasks(); err != nil {
-		return err
-	}
 
 	service.InitTokenEncoders()
 
@@ -340,6 +337,13 @@ func InitResources() error {
 	// Initialize Redis
 	err = common.InitRedisClient()
 	if err != nil {
+		return err
+	}
+
+	// Delivery recovery reads both migrated databases and may refund the
+	// original payer, which invalidates Redis caches. Complete all three
+	// dependencies before opening the task store or accepting HTTP requests.
+	if err := service.InitImageTasks(); err != nil {
 		return err
 	}
 
