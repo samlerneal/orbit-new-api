@@ -1,6 +1,6 @@
 # 生图工作室：中断恢复与私密暂存
 
-**版本**: v1.15
+**版本**: v1.16
 **创建日期**: 2026-12-09
 **最后更新**: 2026-12-15
 **适用范围**: 单实例 NewAPI 的网页生图工作室；不改变公开 `/v1/images/*` 接口。
@@ -217,7 +217,26 @@ Owner 本轮要求测试现有 Image 2 的 2K、4K，指定 **2K ¥0.03/张、4K
 - [DONE] CPA访问日志窗口恰为4次generations、2次edits、2次responses；未发起后续模型请求。26个服务器测试产物与本机逐文件SHA256匹配后清理，共20,323,874 bytes，本机证据保留，未清理用户数据或生产备份。收尾NewAPI仍79f803d0/e82fa9a4，CPA仍e997589c/e335268d，支付及三服务启动时间均不变；五路径和CPA健康均200。清理审计见`cleanup.json`。
 - [PENDING] 找到并验证能兑现2K/4K的现有Image2调用方式后，再按上述价格接入分辨率选择、请求校验、连续编辑/恢复、交付确认结算及模型广场。若改用超分或其他上游，这是影响交付性质/成本的新方案，需要向Owner说明后确认；本轮未做该变更。
 
+### 参数保真与上游工具回显核验（2026-12-15）
+
+Owner 同意继续定位现有 Image 2 高分辨率未兑现的原因。本轮仅做代码/配置核对、隔离本地测试和2次真实Pro路由探测，不改变生产代码、配置、价格或供应商，不使用超分，也不测试2.5/2.6。
+
+| 请求的工具参数 | 上游返回的工具配置 | 未处理PNG像素 |
+| --- | --- | --- |
+| `gpt-image-2`、`2048x2048`、`quality=high` | `gpt-image-2-codex`、`size=auto`、`quality=auto` | 1254×1254 |
+| `gpt-image-2`、`3840x2160`、`quality=high` | `gpt-image-2-codex`、`size=auto`、`quality=auto` | 1672×941 |
+
+- [DONE] 本轮两次均直连CPA `/v1/responses`，外层 `orbit-image-pro/gpt-6-luna`，工具模型明确为 `gpt-image-2`。HTTP200、客户端0重试、访问日志恰2次Responses；不经过NewAPI用户钱包。响应图片元数据quality均为medium，原始PNG通过CRC、完整解码和SHA256校验，目检为蓝布上的白色杯子。与上一轮8次合计10次请求，精确高分像素仍0/10，不把HTTP成功当作2K/4K验收成功。
+- [DONE] 生产同版运行代码的12项本地HTTP边界测试通过：2个尺寸×low/high×generations/edits/responses，逐项捕获Executor实际发往模拟上游的请求，确认model、size、quality完整且每项只有1次调用。模拟上游返回auto时，CPA响应继续保留auto。测试通过Go overlay加载临时文件，只连接本机测试端口，不改CPA仓库或生产配置，不新增依赖。首次测试因临时测试引入非显式依赖而触发Go模块下载超时，改用CPA现有标准库断言后全部通过；没有为此重跑真实模型请求。
+- [DONE] 代码路径：`internal/runtime/executor/codex_openai_images.go` 的 `codexForceLegacyResponsesImage` 仅按现有配置把1536×1024文生图切换到legacy Responses，本轮大尺寸的Images路径不受此开关命中；`codexPrepareDirectOpenAIImagePayload` 与 `openai_compat_executor.go` 的 `prepareOpenAICompatImagesPayload` 保留size/quality。Responses返回转换 `internal/translator/codex/openai/responses/codex_openai-responses_response.go` 取终态事件的response原文，不自行合成tools回显。生产无payload override；当前CPA HEAD相对生产只多文档/测试，不改变这些运行路径。
+- [DONE] 证据边界：本轮已确认当前Codex OAuth上游在返回的工具配置中把明确尺寸/质量规范化为auto，实际也未交付请求像素；不是NewAPI网页或交付缩小造成，也不是CPA请求准备丢字段。目前未找到现有配置中的修复开关。不能由黑盒回显确定 `gpt-image-2-codex` 背后的实际模型权重，不能断言全部账号、全部未来版本或公共API都不支持高分辨率。
+- [DONE] 官方[Image 2尺寸文档](https://developers.openai.com/api/docs/guides/image-generation#earlier-gpt-image-models)明确列出2048×2048、3840×2160等合法规格；[Hermes独立问题报告](https://github.com/NousResearch/hermes-agent/issues/107233)也观察到相同OAuth工具规范化行为。第三方报告只是旁证，本节主要结论来自自己的请求、上游工具回显和原始像素。
+- [DONE] 证据 `/private/tmp/orbit-image2-hd-echo-evidence.wAVwi0/orbit-image2-hd-echo-20261215/`：2份attempt、2份安全白名单结果JSON、2张原图、`summary.json`、`wire-contract_test.go`、`cleanup.json`。未保存完整响应、鉴权头、密钥、账号标识或图片base64到文本日志。服务器6个测试产物与本机逐文件SHA256一致后清理，共4,507,976 bytes；本机副本保留，未动用户图片、生产卷或备份。收尾待执行/待交付任务0，NewAPI79f803d0、CPA e997589c及支付镜像/启动时间均未变。
+- [PENDING] 2K ¥0.03/张、4K ¥0.12/张继续作为待实施价格，不上线无法兑现的档位。不重复无差别请求来碰运气；如果下一步改用能兑现像素的公共API/其他供应渠道或超分，必须先说明成本与交付性质并取得Owner确认，再进入真实对照及接入。
+
 ## 变更历史
+
+- v1.16（2026-12-15）：[ADD] 记录12项参数保真测试与2次真实上游工具回显，定位当前OAuth链路把尺寸/质量规范化为auto；保留高分辨率未验收及价格未上线边界。
 
 - v1.15（2026-12-15）：[ADD] 记录Image2的8次2K/4K隔离对照，全部出图但精确高分像素0/8；记录2K ¥0.03、4K ¥0.12的待实施价格，明确未开启收费档位或变更现有1K。
 
